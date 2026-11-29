@@ -109,9 +109,14 @@ private:
     juce::ToggleButton loopButton { "Loop" }, reverseButton { "Reverse" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> loopAttach, reverseAttach;
     std::array<Knob, 11> knobs;
+    std::array<Knob, 8> grainKnobs;
+    juce::ToggleButton freezeButton { "Freeze" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> freezeAttach;
+    void setupKnob (Knob&, const char* paramId, const char* label);
     juce::Label status;
     std::unique_ptr<juce::FileChooser> chooser;
     bool keysHintShown = false;
+    bool grainLayout = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HazeltapeEditor)
 };

@@ -224,6 +224,93 @@ int main()
         CHECK (rms (back, 500, 4800) > 0.0f, "switching back to Sampler uses the main sound again");
     }
 
+    // ---------- Grain mode ----------
+    {
+        hz::SamplerEngine eng;
+        eng.prepare (hostRate, 256);
+        eng.loadBuffer (makeTone (2.0), srcRate, "tone");
+        auto gp = p; gp.mode = hz::Mode::grain; gp.grainPos = 0.5f; gp.grainSpray = 0.0f;
+        gp.grainSizeMs = 80.0f; gp.grainDensity = 40.0f; gp.sustain = 1.0f;
+        eng.setParams (gp);
+        auto out = play (eng, 60, 48000);
+        CHECK (rms (out, 4800, 48000) > 0.02f, "grain mode makes sound");
+        const double hz = estimateHz (out, 4800, 48000);
+        std::printf ("      grain pitch at root: %.1f Hz (expect ~441)\n", hz);
+        CHECK (std::abs (hz - 441.0) < 15.0, "grains keep the source pitch at the root note");
+
+        auto up = play (eng, 72, 48000);
+        const double hzUp = estimateHz (up, 4800, 48000);
+        std::printf ("      grain +12: %.1f Hz (expect ~882)\n", hzUp);
+        CHECK (std::abs (hzUp - 882.0) < 25.0, "grain mode is chromatic");
+
+        // Long sustained cloud: a 2 s source held for 4 s with scan 0 keeps sounding (time-stretch).
+        auto held = play (eng, 60, 192000);
+        CHECK (rms (held, 150000, 190000) > 0.02f, "a held grain note sustains past the sample length");
+
+        // Position follows the knob: the tone gets louder over time, so pos 0.9 > pos 0.1.
+        auto lo = gp; lo.grainPos = 0.1f; eng.setParams (lo);
+        auto a = play (eng, 60, 24000);
+        auto hi = gp; hi.grainPos = 0.9f; eng.setParams (hi);
+        auto b = play (eng, 60, 24000);
+        CHECK (rms (b, 4800, 24000) > 3.0f * rms (a, 4800, 24000), "Position chooses where in the sound grains come from");
+
+        // Scan moves the playhead forward: starting at 0.1 with scan 1x, later audio is louder.
+        auto sc = gp; sc.grainPos = 0.1f; sc.grainScan = 1.0f; eng.setParams (sc);
+        auto scanned = play (eng, 60, 72000);
+        CHECK (rms (scanned, 60000, 72000) > 2.0f * rms (scanned, 4800, 16800), "Scan moves through the sound");
+
+        // Freeze holds still even with scan on.
+        auto fz = sc; fz.grainFreeze = true; eng.setParams (fz);
+        auto frozen = play (eng, 60, 72000);
+        const float r1 = rms (frozen, 4800, 16800), r2 = rms (frozen, 60000, 72000);
+        CHECK (std::abs (r1 - r2) < 0.3f * r1, "Freeze holds the playhead");
+
+        float peak = 0.0f; bool finite = true;
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < held.getNumSamples(); ++i)
+            { const float v = held.getSample (ch, i); finite &= std::isfinite (v); peak = juce::jmax (peak, std::abs (v)); }
+        std::printf ("      grain peak level: %.2f\n", peak);
+        CHECK (finite && peak < 1.5f, "grain output stays finite and sane in level");
+    }
+    {
+        // CPU: 12 voices, max density, big grains, full scatter. Must run far faster than real time.
+        hz::SamplerEngine eng;
+        eng.prepare (hostRate, 256);
+        eng.loadBuffer (makeTone (2.0), srcRate, "tone");
+        auto gp = p; gp.mode = hz::Mode::grain; gp.grainDensity = 200.0f; gp.grainSizeMs = 300.0f;
+        gp.grainPitchScatter = 12.0f; gp.grainSpray = 0.3f; gp.grainScan = 0.5f;
+        eng.setParams (gp);
+        juce::AudioBuffer<float> blk (2, 256);
+        juce::MidiBuffer midi;
+        for (int n = 48; n < 60; ++n) midi.addEvent (juce::MidiMessage::noteOn (1, n, (juce::uint8) 100), 0);
+        const int blocks = (int) (10.0 * hostRate / 256);   // 10 s of audio
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        for (int b = 0; b < blocks; ++b) { blk.clear(); eng.render (blk, midi); midi.clear(); }
+        const double ms = juce::Time::getMillisecondCounterHiRes() - t0;
+        const double load = ms / 10000.0 * 100.0;
+        std::printf ("      worst case grain CPU: %.1f%% of one core (12 voices x up to 64 grains)\n", load);
+        CHECK (load < 50.0, "absolute worst case (720+ grains at once) stays under 50% of one core");
+    }
+
+    {
+        // Realistic heavy pad: 4-note chord, 60 grains/s, 200 ms grains, scatter on.
+        hz::SamplerEngine eng;
+        eng.prepare (hostRate, 256);
+        eng.loadBuffer (makeTone (2.0), srcRate, "tone");
+        auto gp = p; gp.mode = hz::Mode::grain; gp.grainDensity = 60.0f; gp.grainSizeMs = 200.0f;
+        gp.grainPitchScatter = 7.0f; gp.grainSpray = 0.2f; gp.grainScan = 0.25f;
+        eng.setParams (gp);
+        juce::AudioBuffer<float> blk (2, 256);
+        juce::MidiBuffer midi;
+        for (int n : { 48, 55, 60, 64 }) midi.addEvent (juce::MidiMessage::noteOn (1, n, (juce::uint8) 100), 0);
+        const int blocks = (int) (10.0 * hostRate / 256);
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        for (int b = 0; b < blocks; ++b) { blk.clear(); eng.render (blk, midi); midi.clear(); }
+        const double load = (juce::Time::getMillisecondCounterHiRes() - t0) / 10000.0 * 100.0;
+        std::printf ("      typical grain pad CPU: %.1f%% of one core\n", load);
+        CHECK (load < 8.0, "a typical 4-note grain pad stays under 8% of one core");
+    }
+
     std::printf ("\n%s (%d failures)\n", failures == 0 ? "ALL PASSED" : "FAILURES", failures);
     return failures == 0 ? 0 : 1;
 }

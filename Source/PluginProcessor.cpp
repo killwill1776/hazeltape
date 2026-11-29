@@ -26,7 +26,9 @@ HazeltapeProcessor::HazeltapeProcessor()
     auto p = [this] (const char* id) { return apvts.getRawParameterValue (id); };
     raw = { p ("start"), p ("end"), p ("loop"), p ("reverse"), p ("tune"), p ("fine"), p ("root"),
             p ("attack"), p ("decay"), p ("sustain"), p ("release"), p ("velsens"), p ("output"),
-            p ("mode"), p ("slices"), p ("chop") };
+            p ("mode"), p ("slices"), p ("chop"),
+            p ("gpos"), p ("gscan"), p ("gsize"), p ("gdensity"), p ("gspray"), p ("gpitch"),
+            p ("greverse"), p ("gspread"), p ("gfreeze") };
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout HazeltapeProcessor::createLayout()
@@ -44,7 +46,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout HazeltapeProcessor::createLa
     l.add (std::make_unique<AudioParameterInt>   (ParameterID { "tune", 1 }, "Tune", -24, 24, 0,
                                                   AudioParameterIntAttributes().withLabel ("st")));
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "fine", 1 }, "Fine", NRange (-100.0f, 100.0f, 1.0f), 0.0f,
-                                                  AudioParameterFloatAttributes().withLabel ("ct")));
+        AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)) + " ct"; })));
     l.add (std::make_unique<AudioParameterInt>   (ParameterID { "root", 1 }, "Root Note", 0, 127, 60,
         AudioParameterIntAttributes().withStringFromValueFunction ([] (int v, int)
             { return MidiMessage::getMidiNoteName (v, true, true, 3); })));
@@ -55,12 +57,31 @@ juce::AudioProcessorValueTreeState::ParameterLayout HazeltapeProcessor::createLa
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "velsens", 1 }, "Velocity", NRange (0.0f, 1.0f), 0.8f, pct));
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "output", 1 }, "Output",
                                                   NRange (-60.0f, 6.0f, 0.1f), 0.0f,
-                                                  AudioParameterFloatAttributes().withLabel ("dB")));
+        AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (v, 1) + " dB"; })));
     l.add (std::make_unique<AudioParameterChoice> (ParameterID { "mode", 1 }, "Mode",
-                                                   StringArray { "Sampler", "Slice", "Multi" }, 0));
+                                                   StringArray { "Sampler", "Slice", "Multi", "Grain" }, 0));
     l.add (std::make_unique<AudioParameterInt>    (ParameterID { "slices", 1 }, "Slices", 2, hz::maxSlices, 24));
     l.add (std::make_unique<AudioParameterChoice> (ParameterID { "chop", 1 }, "Chop",
                                                    StringArray { "Equal", "Transient" }, 0));
+
+    // Grain
+    auto ms = AudioParameterFloatAttributes().withStringFromValueFunction (
+        [] (float v, int) { return String (roundToInt (v)) + " ms"; });
+    auto times = AudioParameterFloatAttributes().withStringFromValueFunction (
+        [] (float v, int) { return String (v, 2) + "x"; });
+    NRange size (5.0f, 1000.0f); size.setSkewForCentre (120.0f);
+    NRange dens (1.0f, 200.0f);  dens.setSkewForCentre (20.0f);
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "gpos", 1 },     "Grain Position", NRange (0.0f, 1.0f), 0.0f, pct));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "gscan", 1 },    "Grain Scan", NRange (-2.0f, 2.0f), 0.0f, times));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "gsize", 1 },    "Grain Size", size, 120.0f, ms));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "gdensity", 1 }, "Grain Density", dens, 20.0f,
+        AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (v, v < 10.0f ? 1 : 0) + " /s"; })));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "gspray", 1 },   "Grain Spray", NRange (0.0f, 1.0f), 0.05f, pct));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "gpitch", 1 },   "Grain Pitch Scatter", NRange (0.0f, 24.0f), 0.0f,
+        AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (v, 1) + " st"; })));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "greverse", 1 }, "Grain Reverse", NRange (0.0f, 1.0f), 0.0f, pct));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "gspread", 1 },  "Grain Spread", NRange (0.0f, 1.0f), 0.5f, pct));
+    l.add (std::make_unique<AudioParameterBool>  (ParameterID { "gfreeze", 1 },  "Grain Freeze", false));
     return l;
 }
 
@@ -78,10 +99,19 @@ hz::SamplerParams HazeltapeProcessor::readParams() const
     s.sustain   = raw.sustain->load();
     s.release   = raw.release->load();
     s.velSens   = raw.velSens->load();
-    s.mode      = (hz::Mode) juce::jlimit (0, 2, (int) raw.mode->load());
+    s.mode      = (hz::Mode) juce::jlimit (0, 3, (int) raw.mode->load());
     s.sliceCount = (int) raw.slices->load();
     s.sliceTransient = raw.chop->load() > 0.5f;
     s.sliceBaseNote = firstKey;
+    s.grainPos = raw.gpos->load();
+    s.grainScan = raw.gscan->load();
+    s.grainSizeMs = raw.gsize->load();
+    s.grainDensity = raw.gdensity->load();
+    s.grainSpray = raw.gspray->load();
+    s.grainPitchScatter = raw.gpitch->load();
+    s.grainReverse = raw.greverse->load();
+    s.grainSpread = raw.gspread->load();
+    s.grainFreeze = raw.gfreeze->load() > 0.5f;
     return s;
 }
 

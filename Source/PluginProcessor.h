@@ -58,7 +58,8 @@ private:
     {
         std::atomic<float>* start {}, *end {}, *loop {}, *reverse {}, *tune {}, *fine {}, *root {},
                            *attack {}, *decay {}, *sustain {}, *release {}, *velSens {}, *output {},
-                           *mode {}, *slices {}, *chop {};
+                           *mode {}, *slices {}, *chop {},
+                           *gpos {}, *gscan {}, *gsize {}, *gdensity {}, *gspray {}, *gpitch {}, *greverse {}, *gspread {}, *gfreeze {};
     } raw;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HazeltapeProcessor)

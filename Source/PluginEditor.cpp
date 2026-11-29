@@ -79,8 +79,18 @@ void WaveView::paint (juce::Graphics& g)
         g.drawVerticalLine ((int) c, mid - h, mid + h);
     }
 
-    const bool sliceMode = (int) proc.apvts.getRawParameterValue ("mode")->load() == (int) hz::Mode::slice;
-    if (sliceMode)
+    const int modeNow = (int) proc.apvts.getRawParameterValue ("mode")->load();
+    const bool sliceMode = modeNow == (int) hz::Mode::slice;
+    if (modeNow == (int) hz::Mode::grain)
+    {
+        const float gx = r.getWidth() * proc.apvts.getRawParameterValue ("gpos")->load();
+        const float sw = r.getWidth() * proc.apvts.getRawParameterValue ("gspray")->load();
+        g.setColour (colours::glow.withAlpha (0.18f));
+        g.fillRect (juce::Rectangle<float> (gx - sw, 0.0f, sw * 2.0f, r.getHeight()).getIntersection (r));
+        g.setColour (colours::glow);
+        g.fillRect (gx - 1.0f, 0.0f, 2.0f, r.getHeight());
+    }
+    else if (sliceMode)
     {
         if (auto snd = proc.getSound())
         {
@@ -255,7 +265,7 @@ HazeltapeEditor::HazeltapeEditor (HazeltapeProcessor& p)
         box->setColour (juce::ComboBox::arrowColourId, colours::glow);
         addAndMakeVisible (*box);
     }
-    modeBox.addItemList ({ "Sampler", "Slice", "Multi" }, 1);
+    modeBox.addItemList ({ "Sampler", "Slice", "Multi", "Grain" }, 1);
     chopBox.addItemList ({ "Equal", "Transient" }, 1);
     modeAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, "mode", modeBox);
     chopAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, "chop", chopBox);
@@ -302,42 +312,55 @@ HazeltapeEditor::HazeltapeEditor (HazeltapeProcessor& p)
         { "velsens", "Velocity" }, { "start", "Start" }, { "end", "End" }, { "output", "Output" } }};
 
     for (size_t i = 0; i < knobs.size(); ++i)
-    {
-        auto& k = knobs[i];
-        k.slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-        k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 72, 16);
-        k.slider.setColour (juce::Slider::rotarySliderFillColourId, colours::glow);
-        k.slider.setColour (juce::Slider::rotarySliderOutlineColourId, colours::panel);
-        k.slider.setColour (juce::Slider::thumbColourId, colours::cream);
-        k.slider.setColour (juce::Slider::textBoxTextColourId, colours::cream);
-        k.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-        k.label.setText (ids[i].second, juce::dontSendNotification);
-        k.label.setJustificationType (juce::Justification::centred);
-        k.label.setColour (juce::Label::textColourId, colours::hazel);
-        addAndMakeVisible (k.slider);
-        addAndMakeVisible (k.label);
-        k.attach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (p.apvts, ids[i].first, k.slider);
-    }
+        setupKnob (knobs[i], ids[i].first, ids[i].second);
+
+    const std::array<std::pair<const char*, const char*>, 8> gids {{
+        { "gpos", "Position" }, { "gscan", "Scan" }, { "gsize", "Size" }, { "gdensity", "Density" },
+        { "gspray", "Spray" }, { "gpitch", "Scatter" }, { "greverse", "Reverse %" }, { "gspread", "Spread" } }};
+    for (size_t i = 0; i < grainKnobs.size(); ++i)
+        setupKnob (grainKnobs[i], gids[i].first, gids[i].second);
+
+    freezeButton.setColour (juce::ToggleButton::textColourId, colours::cream);
+    freezeButton.setColour (juce::ToggleButton::tickColourId, colours::glow);
+    addChildComponent (freezeButton);
+    freezeAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "gfreeze", freezeButton);
 
     status.setColour (juce::Label::textColourId, colours::dim);
     status.setJustificationType (juce::Justification::centredLeft);
     addAndMakeVisible (status);
 
     processor.addChangeListener (this);
-    for (auto* id : { "start", "end", "mode", "slices", "chop" })
+    for (auto* id : { "start", "end", "mode", "slices", "chop", "gpos", "gspray" })
         processor.apvts.addParameterListener (id, this);
 
     setResizable (true, true);
-    setResizeLimits (640, 420, 1600, 1000);
-    setSize (860, 520);
+    setResizeLimits (700, 560, 1600, 1100);
+    setSize (900, 640);
     wave.refresh();
     updateModeView();
+}
+
+void HazeltapeEditor::setupKnob (Knob& k, const char* paramId, const char* label)
+{
+    k.slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 72, 16);
+    k.slider.setColour (juce::Slider::rotarySliderFillColourId, colours::glow);
+    k.slider.setColour (juce::Slider::rotarySliderOutlineColourId, colours::panel);
+    k.slider.setColour (juce::Slider::thumbColourId, colours::cream);
+    k.slider.setColour (juce::Slider::textBoxTextColourId, colours::cream);
+    k.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+    k.label.setText (label, juce::dontSendNotification);
+    k.label.setJustificationType (juce::Justification::centred);
+    k.label.setColour (juce::Label::textColourId, colours::hazel);
+    addAndMakeVisible (k.slider);
+    addAndMakeVisible (k.label);
+    k.attach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (processor.apvts, paramId, k.slider);
 }
 
 HazeltapeEditor::~HazeltapeEditor()
 {
     processor.removeChangeListener (this);
-    for (auto* id : { "start", "end", "mode", "slices", "chop" })
+    for (auto* id : { "start", "end", "mode", "slices", "chop", "gpos", "gspray" })
         processor.apvts.removeParameterListener (id, this);
 }
 
@@ -355,8 +378,11 @@ void HazeltapeEditor::parameterChanged (const juce::String&, float)
 
 void HazeltapeEditor::updateModeView()
 {
-    const auto mode = (hz::Mode) juce::jlimit (0, 2, (int) processor.apvts.getRawParameterValue ("mode")->load());
-    const bool multi = mode == hz::Mode::multi, slice = mode == hz::Mode::slice;
+    const auto mode = (hz::Mode) juce::jlimit (0, 3, (int) processor.apvts.getRawParameterValue ("mode")->load());
+    const bool multi = mode == hz::Mode::multi, slice = mode == hz::Mode::slice, grain = mode == hz::Mode::grain;
+    for (auto& k : grainKnobs) { k.slider.setVisible (grain); k.label.setVisible (grain); }
+    freezeButton.setVisible (grain);
+    if (grain != grainLayout) { grainLayout = grain; resized(); }
 
     wave.setVisible (! multi);
     keys.setVisible (multi);
@@ -368,7 +394,9 @@ void HazeltapeEditor::updateModeView()
     for (auto& k : knobs)
     {
         const auto t = k.label.getText();
-        const bool relevant = ! ((t == "Start" || t == "End" || t == "Root") && ! (mode == hz::Mode::sampler));
+        const bool chromatic = mode == hz::Mode::sampler || mode == hz::Mode::grain;
+        const bool relevant = ! (((t == "Start" || t == "End") && mode != hz::Mode::sampler)
+                                 || (t == "Root" && ! chromatic));
         k.slider.setEnabled (relevant);
         k.slider.setAlpha (relevant ? 1.0f : 0.35f);
     }
@@ -424,6 +452,19 @@ void HazeltapeEditor::resized()
     status.setBounds (area.removeFromBottom (20));
     area.removeFromBottom (6);
 
+    if (grainLayout)
+    {
+        auto grainArea = area.removeFromBottom (110);
+        freezeButton.setBounds (grainArea.removeFromRight (90).withSizeKeepingCentre (90, 28));
+        const int gw = grainArea.getWidth() / (int) grainKnobs.size();
+        for (size_t i = 0; i < grainKnobs.size(); ++i)
+        {
+            juce::Rectangle<int> cell (grainArea.getX() + (int) i * gw, grainArea.getY(), gw, grainArea.getHeight());
+            grainKnobs[i].label.setBounds (cell.removeFromTop (16));
+            grainKnobs[i].slider.setBounds (cell.reduced (6, 2));
+        }
+        area.removeFromBottom (8);
+    }
     auto knobArea = area.removeFromBottom (juce::jmin (220, area.getHeight() / 2));
     area.removeFromBottom (12);
     wave.setBounds (area);

@@ -122,7 +122,8 @@ void SampleVoice::currentRegion (const SampleSound& s, double& lo, double& hi) c
 void SampleVoice::updateIncrement (const SampleSound& s)
 {
     // Sampler mode is chromatic; Slice and Multi play each key at the sound's own pitch.
-    const double keySemis = voiceMode == Mode::sampler ? (double) (note - params.rootNote) : 0.0;
+    const bool chromatic = voiceMode == Mode::sampler || voiceMode == Mode::grain;
+    const double keySemis = chromatic ? (double) (note - params.rootNote) : 0.0;
     const double semis = keySemis + params.tuneSemis + bendSemis;
     increment = std::pow (2.0, semis / 12.0) * (s.getSourceRate() / getSampleRate());
 }
@@ -157,6 +158,10 @@ void SampleVoice::startNote (int midiNote, float velocity, juce::SynthesiserSoun
         fixedLo = 0.0;
         fixedHi = (double) (len - 1);
     }
+    else if (voiceMode == Mode::grain)
+    {
+        startGrains (*s);
+    }
 
     double lo, hi;
     currentRegion (*s, lo, hi);
@@ -189,6 +194,12 @@ void SampleVoice::renderNextBlock (juce::AudioBuffer<float>& out, int startSampl
 
     applyEnvelopeParams();
     updateIncrement (*s);
+
+    if (voiceMode == Mode::grain)
+    {
+        renderGrains (*s, out, startSample, numSamples);
+        return;
+    }
 
     const auto& buf = s->getBuffer();
     const int len = buf.getNumSamples();
@@ -228,6 +239,120 @@ void SampleVoice::renderNextBlock (juce::AudioBuffer<float>& out, int startSampl
         if (outR != nullptr) outR[startSample + i] += hermite (srcR, len, p) * e;
 
         position += playingReverse ? -increment : increment;
+
+        if (! env.isActive()) { clearCurrentNote(); break; }
+    }
+}
+
+//==============================================================================
+// Grain mode. Each voice runs its own cloud over the main sound: a playhead that can scan or
+// freeze, and up to 64 Hann-windowed grains with random offset, pitch, direction and pan.
+namespace
+{
+    struct HannTable
+    {
+        static constexpr int size = 1024;
+        std::array<float, size + 1> t {};
+        HannTable() { for (int i = 0; i <= size; ++i) t[(size_t) i] = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) i / size); }
+        float at (float phase01) const noexcept
+        {
+            const float x = juce::jlimit (0.0f, 1.0f, phase01) * size;
+            const int i = (int) x;
+            const float f = x - (float) i;
+            return t[(size_t) i] + f * (t[(size_t) juce::jmin (size, i + 1)] - t[(size_t) i]);
+        }
+    };
+    const HannTable hann;
+}
+
+float SampleVoice::nextRandom() noexcept
+{
+    rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+    return (float) (rng & 0xffffff) / (float) 0xffffff;
+}
+
+void SampleVoice::startGrains (const SampleSound& s)
+{
+    numActive = 0;
+    playhead = juce::jlimit (0.0, 1.0, (double) params.grainPos) * (double) (s.getBuffer().getNumSamples() - 1);
+    spawnAccum = 1.0;   // first grain fires immediately
+    rng ^= (juce::uint32) (note * 2654435761u) + (juce::uint32) juce::Time::getHighResolutionTicks();
+}
+
+void SampleVoice::renderGrains (const SampleSound& s, juce::AudioBuffer<float>& out, int startSample, int numSamples)
+{
+    const auto& buf = s.getBuffer();
+    const int len = buf.getNumSamples();
+    const float* srcL = buf.getReadPointer (0);
+    const float* srcR = buf.getReadPointer (buf.getNumChannels() > 1 ? 1 : 0);
+    float* outL = out.getWritePointer (0);
+    float* outR = out.getNumChannels() > 1 ? out.getWritePointer (1) : nullptr;
+
+    const double hostRate = getSampleRate();
+    const double srcPerHost = s.getSourceRate() / hostRate;
+    const int grainLen = juce::jmax (16, (int) (params.grainSizeMs * 0.001 * hostRate));
+    const double spawnPerSample = juce::jlimit (0.5, 400.0, (double) params.grainDensity) / hostRate;
+    // Normalise by expected overlap so density doesn't change loudness much.
+    const float overlap = juce::jmax (1.0f, (float) (spawnPerSample * grainLen));
+    const float norm = 1.0f / std::sqrt (overlap) * 1.4f;
+
+    // The playhead follows the Position knob when it isn't scanning, so the knob scrubs live.
+    const double target = juce::jlimit (0.0, 1.0, (double) params.grainPos) * (double) (len - 1);
+    const bool scanning = std::abs (params.grainScan) > 0.001f && ! params.grainFreeze;
+    if (! scanning && ! params.grainFreeze) playhead = target;
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        spawnAccum += spawnPerSample;
+        while (spawnAccum >= 1.0)
+        {
+            spawnAccum -= 1.0;
+            if (numActive >= maxGrains) continue;   // pool full: skip this grain
+            auto& g = grains[(size_t) numActive++];
+            const double spray = (nextRandom() * 2.0 - 1.0) * params.grainSpray * (double) len;
+            const float scatter = (nextRandom() * 2.0f - 1.0f) * params.grainPitchScatter;
+            const bool rev = nextRandom() < params.grainReverse;
+            g.inc = increment * (double) std::exp2 (scatter / 12.0f) * (rev ? -1.0 : 1.0);
+            g.pos = juce::jlimit (0.0, (double) (len - 1), playhead + spray);
+            g.phase = 0.0f;
+            g.phaseInc = 1.0f / (float) grainLen;
+            const float pan = 0.5f + (nextRandom() - 0.5f) * params.grainSpread;
+            g.gainL = std::sqrt (1.0f - pan);
+            g.gainR = std::sqrt (pan);
+        }
+
+        const float e = env.getNextSample() * gain * norm;
+        float l = 0.0f, r = 0.0f;
+        const double wrapLen = (double) (len - 1);
+        for (int k = 0; k < numActive;)
+        {
+            auto& g = grains[(size_t) k];
+            const float w = hann.at (g.phase);
+            const int i0 = (int) g.pos;
+            const int i1 = i0 + 1 < len ? i0 + 1 : 0;
+            const float f = (float) (g.pos - (double) i0);
+            l += (srcL[i0] + f * (srcL[i1] - srcL[i0])) * w * g.gainL;
+            r += (srcR[i0] + f * (srcR[i1] - srcR[i0])) * w * g.gainR;
+
+            g.pos += g.inc;
+            if (g.pos >= wrapLen) g.pos -= wrapLen;
+            else if (g.pos < 0.0) g.pos += wrapLen;
+            g.phase += g.phaseInc;
+
+            if (g.phase >= 1.0f) grains[(size_t) k] = grains[(size_t) --numActive];   // swap-remove
+            else ++k;
+        }
+
+        outL[startSample + i] += l * e;
+        if (outR != nullptr) outR[startSample + i] += r * e;
+        else outL[startSample + i] += r * e;
+
+        if (scanning)
+        {
+            playhead += params.grainScan * srcPerHost;
+            if (playhead >= (double) (len - 1)) playhead -= (double) (len - 1);
+            if (playhead < 0.0) playhead += (double) (len - 1);
+        }
 
         if (! env.isActive()) { clearCurrentNote(); break; }
     }

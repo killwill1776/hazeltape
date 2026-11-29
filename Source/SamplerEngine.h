@@ -13,7 +13,7 @@
 // Low CPU: 4-point Hermite interpolation, no FFT, idle voices cost nothing.
 namespace hz
 {
-    enum class Mode { sampler = 0, slice = 1, multi = 2 };
+    enum class Mode { sampler = 0, slice = 1, multi = 2, grain = 3 };
 
     struct SamplerParams
     {
@@ -29,9 +29,21 @@ namespace hz
         int   sliceCount = 24;          // OP-1 drum sampler has 24
         bool  sliceTransient = false;   // false = equal chunks
         int   sliceBaseNote = 48;       // C2 plays slice 1
+
+        // Grain mode
+        float grainPos     = 0.0f;   // 0..1 playhead
+        float grainScan    = 0.0f;   // playhead speed, -2..2 x real time
+        float grainSizeMs  = 120.0f; // 5..1000
+        float grainDensity = 20.0f;  // grains per second, 1..200
+        float grainSpray   = 0.05f;  // 0..1 random offset around the playhead (fraction of sample)
+        float grainPitchScatter = 0.0f; // semitones of random pitch per grain, 0..24
+        float grainReverse = 0.0f;   // 0..1 chance a grain plays backwards
+        float grainSpread  = 0.5f;   // 0..1 random stereo placement
+        bool  grainFreeze  = false;  // stop the playhead where it is
     };
 
     static constexpr int maxSlices = 64;
+    static constexpr int maxGrains = 64;    // per voice
 
     class SampleSound final : public juce::SynthesiserSound
     {
@@ -80,6 +92,21 @@ namespace hz
         void currentRegion (const SampleSound&, double& lo, double& hi) const;
         void applyEnvelopeParams();
         static float hermite (const float* d, int len, double pos) noexcept;
+        void startGrains (const SampleSound&);
+        void renderGrains (const SampleSound&, juce::AudioBuffer<float>&, int start, int num);
+        float nextRandom() noexcept;   // 0..1, lock-free xorshift
+
+        struct Grain
+        {
+            double pos = 0.0, inc = 0.0;   // source position and step (negative = reversed)
+            float phase = 0.0f, phaseInc = 0.0f;   // window position, 0..1
+            float gainL = 0.0f, gainR = 0.0f;
+        };
+        std::array<Grain, maxGrains> grains;   // grains[0..numActive) are live
+        int numActive = 0;
+        double playhead = 0.0;             // source samples
+        double spawnAccum = 0.0;
+        juce::uint32 rng = 0x9e3779b9u;
 
         const SamplerParams& params;
         juce::ADSR env;
