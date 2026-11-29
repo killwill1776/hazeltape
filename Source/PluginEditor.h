@@ -1,18 +1,84 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_gui_basics/juce_gui_basics.h>
 #include "PluginProcessor.h"
 
-class HazeltapeEditor final : public juce::AudioProcessorEditor
+namespace hz
+{
+    namespace colours
+    {
+        const juce::Colour bg       { 0xff2a1e16 };
+        const juce::Colour panel    { 0xff3a2a1f };
+        const juce::Colour cream    { 0xffe8d5b5 };
+        const juce::Colour hazel    { 0xffb08a5e };
+        const juce::Colour glow     { 0xfff2b46d };
+        const juce::Colour dim      { 0x66e8d5b5 };
+    }
+
+    // Waveform with draggable start/end markers. Also the drop target.
+    class WaveView final : public juce::Component,
+                           public juce::FileDragAndDropTarget
+    {
+    public:
+        explicit WaveView (HazeltapeProcessor&);
+
+        void refresh();
+        void paint (juce::Graphics&) override;
+        void mouseDown (const juce::MouseEvent&) override;
+        void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override;
+
+        bool isInterestedInFileDrag (const juce::StringArray&) override;
+        void fileDragEnter (const juce::StringArray&, int, int) override { dragHover = true;  repaint(); }
+        void fileDragExit (const juce::StringArray&) override             { dragHover = false; repaint(); }
+        void filesDropped (const juce::StringArray&, int, int) override;
+
+        std::function<void (const juce::String&)> onMessage;
+
+    private:
+        juce::RangedAudioParameter* paramForMarker (bool startMarker) const;
+        float xToNorm (float x) const;
+
+        HazeltapeProcessor& proc;
+        std::vector<float> peaks;   // one max-abs value per pixel column
+        juce::String name;
+        bool dragHover = false;
+        int dragging = 0;           // 0 none, 1 start, 2 end
+    };
+}
+
+class HazeltapeEditor final : public juce::AudioProcessorEditor,
+                              private juce::ChangeListener,
+                              private juce::AudioProcessorValueTreeState::Listener
 {
 public:
     explicit HazeltapeEditor (HazeltapeProcessor&);
-    ~HazeltapeEditor() override = default;
+    ~HazeltapeEditor() override;
 
     void paint (juce::Graphics&) override;
-    void resized() override {}
+    void resized() override;
 
 private:
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    void parameterChanged (const juce::String&, float) override;
+    void showMessage (const juce::String&);
+
+    struct Knob
+    {
+        juce::Slider slider;
+        juce::Label label;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attach;
+    };
+
     HazeltapeProcessor& processor;
+    hz::WaveView wave;
+    juce::TextButton loadButton { "Load" };
+    juce::ToggleButton loopButton { "Loop" }, reverseButton { "Reverse" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> loopAttach, reverseAttach;
+    std::array<Knob, 11> knobs;
+    juce::Label status;
+    std::unique_ptr<juce::FileChooser> chooser;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HazeltapeEditor)
 };

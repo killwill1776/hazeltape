@@ -1,11 +1,11 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "SamplerEngine.h"
 
 // Hazeltape by PHANTOMWAVS
-// Scaffold: loads in the host as an instrument, takes MIDI, outputs silence.
-// The sampler engine is the next step.
-class HazeltapeProcessor final : public juce::AudioProcessor
+class HazeltapeProcessor final : public juce::AudioProcessor,
+                                 public juce::ChangeBroadcaster
 {
 public:
     HazeltapeProcessor();
@@ -35,9 +35,24 @@ public:
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
 
+    // Message thread. Empty string = success, otherwise a message for the UI.
+    juce::String loadSample (const juce::File& file);
+    hz::SampleSound::Ptr getSound() const { return engine.getCurrentSound(); }
+
     juce::AudioProcessorValueTreeState apvts;
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
 private:
+    hz::SamplerParams readParams() const;
+
+    hz::SamplerEngine engine;
+    juce::SmoothedValue<float> outGain;
+
+    struct Raw
+    {
+        std::atomic<float>* start {}, *end {}, *loop {}, *reverse {}, *tune {}, *fine {}, *root {},
+                           *attack {}, *decay {}, *sustain {}, *release {}, *velSens {}, *output {};
+    } raw;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HazeltapeProcessor)
 };

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(Hazeltape VERSION 0.1.0)
+project(Hazeltape VERSION 0.2.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -48,6 +48,7 @@ juce_add_plugin(Hazeltape
 target_sources(Hazeltape PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
+    Source/SamplerEngine.cpp
 )
 
 target_compile_definitions(Hazeltape PUBLIC
@@ -66,3 +67,14 @@ target_link_libraries(Hazeltape
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags
 )
+
+# Headless DSP tests (no GUI): cmake -DHZ_TESTS=ON
+option(HZ_TESTS "Build headless engine tests" OFF)
+if(HZ_TESTS)
+    juce_add_console_app(HazeltapeTests PRODUCT_NAME "HazeltapeTests")
+    target_sources(HazeltapeTests PRIVATE tests/EngineTests.cpp Source/SamplerEngine.cpp)
+    target_include_directories(HazeltapeTests PRIVATE Source)
+    target_compile_definitions(HazeltapeTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(HazeltapeTests PRIVATE juce::juce_audio_formats juce::juce_audio_basics
+                          PUBLIC juce::juce_recommended_config_flags)
+endif()
