@@ -118,6 +118,7 @@ hz::SamplerParams HazeltapeProcessor::readParams() const
 void HazeltapeProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     engine.prepare (sampleRate, samplesPerBlock);
+    loadMeasurer.reset (sampleRate, samplesPerBlock);
     outGain.reset (sampleRate, 0.02);
     outGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (raw.output->load(), -60.0f));
 }
@@ -131,8 +132,10 @@ bool HazeltapeProcessor::isBusesLayoutSupported (const BusesLayout& layouts) con
 void HazeltapeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
+    juce::AudioProcessLoadMeasurer::ScopedTimer timer (loadMeasurer, buffer.getNumSamples());
     buffer.clear();
 
+    keyboardState.processNextMidiBuffer (midi, 0, buffer.getNumSamples(), true);   // on-screen keys
     engine.setParams (readParams());
     engine.render (buffer, midi);
 
@@ -141,6 +144,12 @@ void HazeltapeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         outGain.applyGain (buffer, buffer.getNumSamples());
     else
         buffer.applyGain (outGain.getTargetValue());
+
+    float peak = 0.0f;
+    for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+        peak = juce::jmax (peak, buffer.getMagnitude (ch, 0, buffer.getNumSamples()));
+    const float prev = outputLevel.load();
+    outputLevel.store (peak > prev ? peak : prev * 0.92f);
 }
 
 juce::String HazeltapeProcessor::loadSample (const juce::File& file)

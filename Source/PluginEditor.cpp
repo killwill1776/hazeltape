@@ -1,8 +1,13 @@
 #include "PluginEditor.h"
 
 using namespace hz;
+namespace col = hz::skin::col;
+using hz::skin::Fonts;
+
+static const char* audioExts = "wav;aif;aiff;flac;ogg;mp3;m4a;caf";
 
 //==============================================================================
+// WaveView
 WaveView::WaveView (HazeltapeProcessor& p) : proc (p)
 {
     setMouseCursor (juce::MouseCursor::IBeamCursor);
@@ -12,25 +17,32 @@ void WaveView::refresh()
 {
     peaks.clear();
     name.clear();
+    sampleLength = 0;
 
     if (auto snd = proc.getSound())
     {
         const auto& buf = snd->getBuffer();
         const int cols = juce::jmax (1, getWidth());
         const int len = buf.getNumSamples();
-        peaks.resize ((size_t) cols, 0.0f);
-
-        for (int c = 0; c < cols; ++c)
+        if (len > 0)
         {
-            const int a = (int) ((juce::int64) c * len / cols);
-            const int b = juce::jmax (a + 1, (int) ((juce::int64) (c + 1) * len / cols));
-            float m = 0.0f;
-            for (int ch = 0; ch < buf.getNumChannels(); ++ch)
-                m = juce::jmax (m, buf.getMagnitude (ch, a, juce::jmin (b, len) - a));
-            peaks[(size_t) c] = m;
+            peaks.resize ((size_t) cols, 0.0f);
+            for (int c = 0; c < cols; ++c)
+            {
+                const int a = juce::jmin (len - 1, (int) ((juce::int64) c * len / cols));
+                const int b = juce::jlimit (a + 1, len, (int) ((juce::int64) (c + 1) * len / cols));
+                float m = 0.0f;
+                for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+                    m = juce::jmax (m, buf.getMagnitude (ch, a, b - a));
+                peaks[(size_t) c] = m;
+            }
+            // Normalise the drawing so quiet sounds still read clearly.
+            const float mx = *std::max_element (peaks.begin(), peaks.end());
+            if (mx > 0.0f) for (auto& v : peaks) v /= mx;
         }
         name = snd->getName();
         sampleLength = len;
+        sampleRate = snd->getSourceRate();
     }
     repaint();
 }
@@ -48,83 +60,129 @@ float WaveView::xToNorm (float x) const
 void WaveView::paint (juce::Graphics& g)
 {
     auto r = getLocalBounds().toFloat();
-    g.setColour (colours::panel);
-    g.fillRoundedRectangle (r, 8.0f);
+
+    // Faint grid
+    g.setColour (col::amber.withAlpha (0.06f));
+    for (int i = 1; i < 16; ++i)
+        g.drawVerticalLine (juce::roundToInt (r.getWidth() * (float) i / 16.0f), r.getY(), r.getBottom());
+    g.drawHorizontalLine (juce::roundToInt (r.getCentreY()), r.getX(), r.getRight());
 
     if (dragHover)
     {
-        g.setColour (colours::glow);
-        g.drawRoundedRectangle (r.reduced (1.0f), 8.0f, 2.0f);
+        g.setColour (col::amber.withAlpha (0.12f));
+        g.fillRect (r);
+        g.setColour (col::amber);
+        g.drawRect (r, 2.0f);
     }
 
     if (peaks.empty())
     {
-        g.setColour (colours::dim);
-        g.setFont (juce::FontOptions (18.0f));
-        g.drawText ("Drop a sound here, or hit Load", getLocalBounds(), juce::Justification::centred);
+        g.setColour (col::amber.withAlpha (0.55f));
+        g.setFont (Fonts::labelBold (20.0f));
+        g.drawText ("DROP A SOUND HERE  /  HIT LOAD", getLocalBounds(), juce::Justification::centred);
         return;
     }
 
+    const int modeNow = (int) proc.apvts.getRawParameterValue ("mode")->load();
     const float s = paramForMarker (true)->getValue();
     const float e = paramForMarker (false)->getValue();
     const float xs = s * r.getWidth(), xe = e * r.getWidth();
-    const float mid = r.getCentreY(), half = r.getHeight() * 0.42f;
+    const float mid = r.getCentreY(), half = r.getHeight() * 0.40f;
 
-    for (size_t c = 0; c < peaks.size(); ++c)
+    // Glowing amber waveform
+    juce::Path wavePath;
+    wavePath.startNewSubPath (0.0f, mid);
+    for (size_t c = 0; c < peaks.size(); ++c) wavePath.lineTo ((float) c, mid - peaks[c] * half);
+    for (size_t c = peaks.size(); c-- > 0;)    wavePath.lineTo ((float) c, mid + peaks[c] * half);
+    wavePath.closeSubPath();
+
+    juce::ColourGradient wg (col::orange.withAlpha (0.55f), 0, mid, col::gold.withAlpha (0.15f), 0, mid - half, true);
+    g.setGradientFill (wg);
+    g.fillPath (wavePath);
+    skin::glowStroke (g, wavePath, col::amber, 1.2f, 0.7f);
+
+    if (modeNow == (int) Mode::sampler)
     {
-        const float x = (float) c;
-        const bool inside = x >= juce::jmin (xs, xe) && x <= juce::jmax (xs, xe);
-        g.setColour (inside ? colours::cream : colours::dim);
-        const float h = juce::jmax (0.5f, peaks[c] * half);
-        g.drawVerticalLine ((int) c, mid - h, mid + h);
-    }
+        // Dim what's outside the region
+        g.setColour (juce::Colours::black.withAlpha (0.55f));
+        g.fillRect (juce::Rectangle<float> (0.0f, 0.0f, juce::jmin (xs, xe), r.getHeight()));
+        g.fillRect (juce::Rectangle<float> (juce::jmax (xs, xe), 0.0f, r.getWidth() - juce::jmax (xs, xe), r.getHeight()));
+        g.setColour (col::amber.withAlpha (0.08f));
+        g.fillRect (juce::Rectangle<float> (juce::jmin (xs, xe), 0.0f, std::abs (xe - xs), r.getHeight()));
 
-    const int modeNow = (int) proc.apvts.getRawParameterValue ("mode")->load();
-    const bool sliceMode = modeNow == (int) hz::Mode::slice;
-    if (modeNow == (int) hz::Mode::grain)
+        const std::pair<float, const char*> markers[2] = { { xs, "START" }, { xe, "END" } };
+        for (const auto& [x, lbl] : markers)
+        {
+            juce::Path line;
+            line.startNewSubPath (x, 14.0f);
+            line.lineTo (x, r.getHeight());
+            skin::glowStroke (g, line, col::amber, 1.6f, 0.8f);
+            auto tag = juce::Rectangle<float> (juce::jlimit (0.0f, r.getWidth() - 52.0f, x - 26.0f), 0.0f, 52.0f, 14.0f);
+            g.setColour (juce::Colours::black.withAlpha (0.7f));
+            g.fillRoundedRectangle (tag, 3.0f);
+            g.setColour (col::amber);
+            g.drawRoundedRectangle (tag, 3.0f, 1.0f);
+            g.setFont (Fonts::labelBold (11.0f));
+            g.drawText (lbl, tag, juce::Justification::centred);
+        }
+    }
+    else if (modeNow == (int) Mode::grain)
     {
         const float gx = r.getWidth() * proc.apvts.getRawParameterValue ("gpos")->load();
         const float sw = r.getWidth() * proc.apvts.getRawParameterValue ("gspray")->load();
-        g.setColour (colours::glow.withAlpha (0.18f));
+        g.setColour (col::cyan.withAlpha (0.16f));
         g.fillRect (juce::Rectangle<float> (gx - sw, 0.0f, sw * 2.0f, r.getHeight()).getIntersection (r));
-        g.setColour (colours::glow);
-        g.fillRect (gx - 1.0f, 0.0f, 2.0f, r.getHeight());
+        juce::Path line;
+        line.startNewSubPath (gx, 0.0f);
+        line.lineTo (gx, r.getHeight());
+        skin::glowStroke (g, line, col::cyan, 1.8f);
     }
-    else if (sliceMode)
+    else if (modeNow == (int) Mode::slice)
     {
         if (auto snd = proc.getSound())
         {
             std::array<int, hz::maxSlices + 1> b {};
             const int n = snd->computeSlices ((int) proc.apvts.getRawParameterValue ("slices")->load(),
                                               proc.apvts.getRawParameterValue ("chop")->load() > 0.5f, b);
-            g.setFont (juce::FontOptions (11.0f));
+            g.setFont (Fonts::labelBold (11.0f));
             for (int i = 0; i < n; ++i)
             {
                 const float x = r.getWidth() * (float) b[(size_t) i] / (float) juce::jmax (1, sampleLength);
-                g.setColour (colours::glow.withAlpha (0.8f));
-                g.fillRect (x, 0.0f, 1.0f, r.getHeight());
-                g.setColour (colours::hazel);
-                g.drawText (juce::MidiMessage::getMidiNoteName (HazeltapeProcessor::firstKey + i, true, true, 3),
-                            juce::Rectangle<float> (x + 3.0f, r.getBottom() - 18.0f, 40.0f, 14.0f),
-                            juce::Justification::left);
+                g.setColour (col::pink.withAlpha (0.85f));
+                g.fillRect (x, 0.0f, 1.2f, r.getHeight());
+                const float next = r.getWidth() * (float) b[(size_t) i + 1] / (float) juce::jmax (1, sampleLength);
+                if (next - x > 30.0f)
+                    g.drawText (juce::MidiMessage::getMidiNoteName (HazeltapeProcessor::firstKey + i, true, true, 3),
+                                juce::Rectangle<float> (x + 3.0f, r.getBottom() - 16.0f, 40.0f, 14.0f),
+                                juce::Justification::left);
             }
         }
     }
-    else
-    {
-        g.setColour (colours::glow);
-        g.fillRect (xs - 1.0f, 0.0f, 2.0f, r.getHeight());
-        g.fillRect (xe - 1.0f, 0.0f, 2.0f, r.getHeight());
-    }
 
-    g.setColour (colours::hazel);
-    g.setFont (juce::FontOptions (13.0f));
-    g.drawText (name, getLocalBounds().reduced (10, 6), juce::Justification::topLeft);
+    // Live playhead
+    if (playheadSeconds >= 0.0 && sampleLength > 0 && modeNow != (int) Mode::multi)
+    {
+        const float px = r.getWidth() * (float) (playheadSeconds * sampleRate / (double) sampleLength);
+        g.setColour (juce::Colours::white.withAlpha (0.85f));
+        g.fillRect (px - 0.75f, 0.0f, 1.5f, r.getHeight());
+    }
 }
 
 void WaveView::mouseDown (const juce::MouseEvent& e)
 {
     if (peaks.empty()) return;
+    const int modeNow = (int) proc.apvts.getRawParameterValue ("mode")->load();
+    if (modeNow == (int) Mode::grain)
+    {
+        dragging = 3;
+        auto* p = proc.apvts.getParameter ("gpos");
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (xToNorm ((float) e.x));
+        repaint();
+        return;
+    }
+    if (modeNow != (int) Mode::sampler) return;
+
     const float n = xToNorm ((float) e.x);
     const float s = paramForMarker (true)->getValue();
     const float en = paramForMarker (false)->getValue();
@@ -138,22 +196,22 @@ void WaveView::mouseDown (const juce::MouseEvent& e)
 void WaveView::mouseDrag (const juce::MouseEvent& e)
 {
     if (dragging == 0) return;
-    paramForMarker (dragging == 1)->setValueNotifyingHost (xToNorm ((float) e.x));
+    auto* p = dragging == 3 ? proc.apvts.getParameter ("gpos") : paramForMarker (dragging == 1);
+    p->setValueNotifyingHost (xToNorm ((float) e.x));
     repaint();
 }
 
 void WaveView::mouseUp (const juce::MouseEvent&)
 {
     if (dragging != 0)
-        paramForMarker (dragging == 1)->endChangeGesture();
+        (dragging == 3 ? proc.apvts.getParameter ("gpos") : paramForMarker (dragging == 1))->endChangeGesture();
     dragging = 0;
 }
 
 bool WaveView::isInterestedInFileDrag (const juce::StringArray& files)
 {
     for (auto& f : files)
-        if (juce::File (f).hasFileExtension ("wav;aif;aiff;flac;ogg;mp3;m4a;caf"))
-            return true;
+        if (juce::File (f).hasFileExtension (audioExts)) return true;
     return false;
 }
 
@@ -163,7 +221,7 @@ void WaveView::filesDropped (const juce::StringArray& files, int, int)
     for (auto& f : files)
     {
         const juce::File file (f);
-        if (! file.hasFileExtension ("wav;aif;aiff;flac;ogg;mp3;m4a;caf")) continue;
+        if (! file.hasFileExtension (audioExts)) continue;
         auto err = proc.loadSample (file);
         if (onMessage) onMessage (err.isEmpty() ? "Loaded " + file.getFileName() : err);
         break;
@@ -172,10 +230,10 @@ void WaveView::filesDropped (const juce::StringArray& files, int, int)
 }
 
 //==============================================================================
+// KeyStrip
 int KeyStrip::keyAt (int x) const
 {
-    const int k = x * HazeltapeProcessor::numKeys / juce::jmax (1, getWidth());
-    return juce::jlimit (0, HazeltapeProcessor::numKeys - 1, k);
+    return juce::jlimit (0, HazeltapeProcessor::numKeys - 1, x * HazeltapeProcessor::numKeys / juce::jmax (1, getWidth()));
 }
 
 void KeyStrip::paint (juce::Graphics& g)
@@ -188,23 +246,19 @@ void KeyStrip::paint (juce::Graphics& g)
         auto cell = juce::Rectangle<float> ((float) k * w, 0.0f, w, (float) getHeight()).reduced (1.5f);
         auto snd = proc.getKeySound (note);
 
-        g.setColour (k == hoverKey ? colours::glow.withAlpha (0.5f)
-                                   : (black ? colours::panel.darker (0.4f) : colours::panel));
+        g.setColour (k == hoverKey ? col::cyan.withAlpha (0.35f) : (black ? juce::Colour (0xff0b0806) : juce::Colour (0xff1e1510)));
         g.fillRoundedRectangle (cell, 4.0f);
-        if (snd != nullptr)
-        {
-            g.setColour (colours::glow);
-            g.fillRoundedRectangle (cell.removeFromBottom (5.0f), 2.0f);
-        }
+        g.setColour ((snd != nullptr ? col::cyan : col::amber).withAlpha (snd != nullptr ? 0.9f : 0.18f));
+        g.drawRoundedRectangle (cell, 4.0f, snd != nullptr ? 1.5f : 1.0f);
 
-        g.setColour (colours::hazel);
-        g.setFont (juce::FontOptions (11.0f));
-        auto label = juce::Rectangle<float> ((float) k * w, 4.0f, w, 14.0f);
-        g.drawText (juce::MidiMessage::getMidiNoteName (note, true, true, 3), label, juce::Justification::centred);
+        g.setColour (col::amber.withAlpha (0.8f));
+        g.setFont (Fonts::labelBold (11.0f));
+        g.drawText (juce::MidiMessage::getMidiNoteName (note, true, true, 3),
+                    juce::Rectangle<float> ((float) k * w, 4.0f, w, 14.0f), juce::Justification::centred);
 
         if (snd != nullptr)
         {
-            g.setColour (colours::cream);
+            g.setColour (col::cream);
             g.saveState();
             g.addTransform (juce::AffineTransform::rotation (-juce::MathConstants<float>::halfPi,
                                                              (float) k * w + w * 0.5f, (float) getHeight() * 0.55f));
@@ -220,14 +274,12 @@ void KeyStrip::paint (juce::Graphics& g)
 void KeyStrip::filesDropped (const juce::StringArray& files, int x, int)
 {
     hoverKey = -1;
-    // Several files: fill consecutive keys starting where they were dropped.
-    int k = keyAt (x);
-    int loaded = 0;
+    int k = keyAt (x), loaded = 0;
     for (auto& f : files)
     {
         if (k >= HazeltapeProcessor::numKeys) break;
         const juce::File file (f);
-        if (! file.hasFileExtension ("wav;aif;aiff;flac;ogg;mp3;m4a;caf")) continue;
+        if (! file.hasFileExtension (audioExts)) continue;
         auto err = proc.loadKeySample (HazeltapeProcessor::firstKey + k, file);
         if (err.isNotEmpty()) { if (onMessage) onMessage (err); continue; }
         ++k; ++loaded;
@@ -249,43 +301,84 @@ void KeyStrip::mouseUp (const juce::MouseEvent& e)
 }
 
 //==============================================================================
-HazeltapeEditor::HazeltapeEditor (HazeltapeProcessor& p)
-    : AudioProcessorEditor (&p), processor (p), wave (p), keys (p)
+// Faceplate
+namespace
 {
-    addAndMakeVisible (wave);
-    addChildComponent (keys);
-    wave.onMessage = [this] (const juce::String& m) { showMessage (m); };
-    keys.onMessage = [this] (const juce::String& m) { showMessage (m); };
+    const juce::Colour heroColours[4] = { col::pink, col::cyan, col::gold, col::violet };
 
-    for (auto* box : { &modeBox, &chopBox })
+    struct PageInfo { const char* name; const char* hero[4]; const char* heroLabels[4]; };
+    // Hero encoders follow the page, OP-1 style. Pages not built yet have none.
+    const PageInfo pageInfo[9] = {
+        { "SOUND",   { "tune", "start", "end", "velsens" },       { "TUNE", "START", "END", "VELOCITY" } },
+        { "ENV",     { "attack", "decay", "sustain", "release" }, { "ATTACK", "DECAY", "SUSTAIN", "RELEASE" } },
+        { "GRAIN",   { "gpos", "gsize", "gdensity", "gspray" },   { "POSITION", "SIZE", "DENSITY", "SPRAY" } },
+        { "TAPE",    { nullptr, nullptr, nullptr, nullptr }, { nullptr, nullptr, nullptr, nullptr } },
+        { "FILTER",  { nullptr, nullptr, nullptr, nullptr }, { nullptr, nullptr, nullptr, nullptr } },
+        { "FX",      { nullptr, nullptr, nullptr, nullptr }, { nullptr, nullptr, nullptr, nullptr } },
+        { "MOD",     { nullptr, nullptr, nullptr, nullptr }, { nullptr, nullptr, nullptr, nullptr } },
+        { "CAPTURE", { nullptr, nullptr, nullptr, nullptr }, { nullptr, nullptr, nullptr, nullptr } },
+        { "PERFORM", { nullptr, nullptr, nullptr, nullptr }, { nullptr, nullptr, nullptr, nullptr } },
+    };
+    const char* comingSoon[9] = {
+        "", "", "",
+        "4-track tape, varispeed,\ntape styles and tape tricks.",
+        "Ladder, SVF and diode filters\nwith drive and analog drift.",
+        "8-slot FX rack, SMASH parallel\ncomp, PITCH heads, WARP knobs.",
+        "4 LFOs, envelope follower\nand a mod matrix.",
+        "Record your mic or track in,\nwith 30 s skip-back.",
+        "Chop repeats, memo snapshots,\nXY pad and macros.",
+    };
+    const juce::Colour pageColours[9] = { col::orange, col::violet, col::cyan, col::gold, col::pink,
+                                          col::violet, col::pink, col::cyan, col::gold };
+    const char* modeNames[4] = { "SAMPLER", "SLICE", "MULTI", "GRAIN" };
+    const juce::Colour modeCols[4] = { col::orange, col::pink, col::violet, col::cyan };
+
+    juce::String formatTime (double secs)
     {
-        box->setColour (juce::ComboBox::backgroundColourId, colours::panel);
-        box->setColour (juce::ComboBox::textColourId, colours::cream);
-        box->setColour (juce::ComboBox::outlineColourId, colours::hazel.withAlpha (0.4f));
-        box->setColour (juce::ComboBox::arrowColourId, colours::glow);
-        addAndMakeVisible (*box);
+        if (secs < 0.0) secs = 0.0;
+        const int m = (int) (secs / 60.0);
+        const double s = secs - m * 60.0;
+        return juce::String (m).paddedLeft ('0', 2) + ":" + juce::String (s, 3).paddedLeft ('0', 6);
     }
-    modeBox.addItemList ({ "Sampler", "Slice", "Multi", "Grain" }, 1);
-    chopBox.addItemList ({ "Equal", "Transient" }, 1);
-    modeAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, "mode", modeBox);
-    chopAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, "chop", chopBox);
+}
 
-    slicesSlider.setSliderStyle (juce::Slider::IncDecButtons);
-    slicesSlider.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 40, 22);
-    slicesSlider.setColour (juce::Slider::textBoxTextColourId, colours::cream);
-    slicesSlider.setColour (juce::Slider::textBoxOutlineColourId, colours::hazel.withAlpha (0.4f));
-    slicesLabel.setText ("Slices", juce::dontSendNotification);
-    slicesLabel.setColour (juce::Label::textColourId, colours::hazel);
-    addAndMakeVisible (slicesSlider);
-    addAndMakeVisible (slicesLabel);
-    slicesAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (p.apvts, "slices", slicesSlider);
+juce::String Faceplate::pageName (Page p) const { return pageInfo[(int) p].name; }
 
-    loadButton.setColour (juce::TextButton::buttonColourId, colours::panel);
-    loadButton.setColour (juce::TextButton::textColourOffId, colours::cream);
+void Faceplate::setupKnob (Knob& k, const juce::String& paramId, const juce::String& label, juce::Colour accent, bool big)
+{
+    k.slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    if (big) k.slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    else     k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 15);
+    k.slider.setRotaryParameters (juce::degreesToRadians (225.0f), juce::degreesToRadians (495.0f), true);
+    k.slider.setColour (juce::Slider::textBoxTextColourId, col::cream);
+    k.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+    k.slider.setPopupDisplayEnabled (big, false, this);
+    skin::setAccent (k.slider, accent);
+    k.label.setJustificationType (juce::Justification::centred);
+    k.label.setFont (Fonts::labelBold (big ? 17.0f : 13.0f));
+    k.label.setColour (juce::Label::textColourId, big ? accent : col::cream.withAlpha (0.85f));
+    k.label.setInterceptsMouseClicks (false, false);
+    addAndMakeVisible (k.slider);
+    addAndMakeVisible (k.label);
+    attachKnob (k, paramId, label);
+}
+
+void Faceplate::attachKnob (Knob& k, const juce::String& paramId, const juce::String& label)
+{
+    k.attach.reset();
+    k.label.setText (label, juce::dontSendNotification);
+    if (paramId.isNotEmpty())
+        k.attach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (processor.apvts, paramId, k.slider);
+}
+
+Faceplate::Faceplate (HazeltapeProcessor& p)
+    : processor (p), wave (p), keys (p), piano (p.keyboardState)
+{
+    // Header
+    skin::setAccent (loadButton, col::amber);
     loadButton.onClick = [this]
     {
-        chooser = std::make_unique<juce::FileChooser> ("Load a sound", juce::File(),
-                                                       "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3;*.m4a;*.caf");
+        chooser = std::make_unique<juce::FileChooser> ("Load a sound", juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3;*.m4a;*.caf");
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
             [this] (const juce::FileChooser& fc)
             {
@@ -296,190 +389,591 @@ HazeltapeEditor::HazeltapeEditor (HazeltapeProcessor& p)
             });
     };
     addAndMakeVisible (loadButton);
+    skin::setAccent (loopToggle, col::gold);
+    skin::setAccent (reverseToggle, col::violet);
+    addAndMakeVisible (loopToggle);
+    addAndMakeVisible (reverseToggle);
+    loopAttach    = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "loop", loopToggle);
+    reverseAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "reverse", reverseToggle);
 
-    for (auto* b : { &loopButton, &reverseButton })
+    for (int i = 0; i < 4; ++i)
     {
-        b->setColour (juce::ToggleButton::textColourId, colours::cream);
-        b->setColour (juce::ToggleButton::tickColourId, colours::glow);
+        auto& b = modeButtons[(size_t) i];
+        b.setButtonText (modeNames[i]);
+        skin::setAccent (b, modeCols[i]);
+        b.onClick = [this, i] { processor.apvts.getParameter ("mode")->setValueNotifyingHost ((float) i / 3.0f); };
+        addAndMakeVisible (b);
+    }
+
+    // Deck
+    for (auto* r : { &reelL, &reelR, &miniL, &miniR }) addAndMakeVisible (*r);
+    addAndMakeVisible (vu);
+    setupKnob (master, "output", "OUTPUT", col::amber);
+
+    // Screen
+    addAndMakeVisible (wave);
+    addChildComponent (keys);
+    wave.onMessage = [this] (const juce::String& m) { showMessage (m); };
+    keys.onMessage = [this] (const juce::String& m) { showMessage (m); };
+
+    // Hero encoders
+    for (int i = 0; i < 4; ++i) setupKnob (hero[(size_t) i], {}, "", heroColours[i], true);
+
+    // Page panel controls
+    setupKnob (sTune, "tune", "TUNE", col::pink);
+    setupKnob (sFine, "fine", "FINE", col::cyan);
+    setupKnob (sRoot, "root", "ROOT", col::gold);
+    setupKnob (sVel, "velsens", "VELOCITY", col::violet);
+    setupKnob (sStart, "start", "START", col::cyan);
+    setupKnob (sEnd, "end", "END", col::pink);
+    setupKnob (eA, "attack", "ATTACK", col::pink);
+    setupKnob (eD, "decay", "DECAY", col::cyan);
+    setupKnob (eS, "sustain", "SUSTAIN", col::gold);
+    setupKnob (eR, "release", "RELEASE", col::violet);
+    const std::pair<const char*, const char*> gp[8] = {
+        { "gpos", "POSITION" }, { "gscan", "SCAN" }, { "gsize", "SIZE" }, { "gdensity", "DENSITY" },
+        { "gspray", "SPRAY" }, { "gpitch", "SCATTER" }, { "greverse", "REVERSE" }, { "gspread", "SPREAD" } };
+    for (int i = 0; i < 8; ++i) setupKnob (gKnobs[(size_t) i], gp[i].first, gp[i].second, heroColours[i % 4]);
+    skin::setAccent (freezeToggle, col::cyan);
+    addAndMakeVisible (freezeToggle);
+    freezeAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "gfreeze", freezeToggle);
+
+    slicesSlider.setSliderStyle (juce::Slider::IncDecButtons);
+    slicesSlider.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 34, 26);
+    slicesSlider.setColour (juce::Slider::textBoxTextColourId, col::cream);
+    slicesSlider.setColour (juce::Slider::textBoxOutlineColourId, col::pink.withAlpha (0.5f));
+    skin::setAccent (slicesSlider, col::pink);
+    slicesLabel.setText ("SLICES", juce::dontSendNotification);
+    slicesLabel.setFont (Fonts::labelBold (14.0f));
+    slicesLabel.setColour (juce::Label::textColourId, col::pink);
+    addAndMakeVisible (slicesSlider);
+    addAndMakeVisible (slicesLabel);
+    slicesAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (p.apvts, "slices", slicesSlider);
+    chopBox.addItemList ({ "Equal", "Transient" }, 1);
+    chopBox.setColour (juce::ComboBox::textColourId, col::cream);
+    skin::setAccent (chopBox, col::pink);
+    addAndMakeVisible (chopBox);
+    chopAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, "chop", chopBox);
+
+    for (auto* b : { &pagePrev, &pageNext })
+    {
+        skin::setAccent (*b, col::orange);
         addAndMakeVisible (*b);
     }
-    loopAttach    = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "loop", loopButton);
-    reverseAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "reverse", reverseButton);
+    pagePrev.onClick = [this] { setPage ((Page) (((int) page + 8) % 9)); };
+    pageNext.onClick = [this] { setPage ((Page) (((int) page + 1) % 9)); };
 
-    const std::array<std::pair<const char*, const char*>, 11> ids {{
-        { "tune", "Tune" }, { "fine", "Fine" }, { "root", "Root" },
-        { "attack", "Attack" }, { "decay", "Decay" }, { "sustain", "Sustain" }, { "release", "Release" },
-        { "velsens", "Velocity" }, { "start", "Start" }, { "end", "End" }, { "output", "Output" } }};
+    for (int i = 0; i < 9; ++i)
+    {
+        auto& b = pageButtons[(size_t) i];
+        b.setButtonText (pageInfo[i].name);
+        skin::setAccent (b, pageColours[i]);
+        b.onClick = [this, i] { setPage ((Page) i); };
+        addAndMakeVisible (b);
+    }
 
-    for (size_t i = 0; i < knobs.size(); ++i)
-        setupKnob (knobs[i], ids[i].first, ids[i].second);
+    // Perform pads
+    const char* padNames[8] = { "LOOP", "STOP", "REV", "1/4", "1/8", "1/16", "MEMO 1", "MEMO 2" };
+    const juce::Colour padCols[8] = { col::orange, col::violet, col::violet, col::pink, col::pink, col::pink, col::cyan, col::cyan };
+    for (int i = 0; i < 8; ++i)
+    {
+        auto& b = pads[(size_t) i];
+        b.setButtonText (padNames[i]);
+        skin::setAccent (b, padCols[i]);
+        addAndMakeVisible (b);
+        if (i >= 3) { b.setEnabled (false); b.setTooltip ("Coming with the Perform page"); }
+    }
+    pads[0].setClickingTogglesState (true);
+    pads[2].setClickingTogglesState (true);
+    padLoopAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "loop", pads[0]);
+    padRevAttach  = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "reverse", pads[2]);
+    pads[1].onClick = [this] { processor.panic(); showMessage ("Stopped all voices"); };
 
-    const std::array<std::pair<const char*, const char*>, 8> gids {{
-        { "gpos", "Position" }, { "gscan", "Scan" }, { "gsize", "Size" }, { "gdensity", "Density" },
-        { "gspray", "Spray" }, { "gpitch", "Scatter" }, { "greverse", "Reverse %" }, { "gspread", "Spread" } }};
-    for (size_t i = 0; i < grainKnobs.size(); ++i)
-        setupKnob (grainKnobs[i], gids[i].first, gids[i].second);
-
-    freezeButton.setColour (juce::ToggleButton::textColourId, colours::cream);
-    freezeButton.setColour (juce::ToggleButton::tickColourId, colours::glow);
-    addChildComponent (freezeButton);
-    freezeAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "gfreeze", freezeButton);
-
-    status.setColour (juce::Label::textColourId, colours::dim);
-    status.setJustificationType (juce::Justification::centredLeft);
-    addAndMakeVisible (status);
+    // Piano: tint keys that hold slices (Slice) or sounds (Multi)
+    piano.keyTint = [this] (int note) -> juce::Colour
+    {
+        const int m = (int) processor.apvts.getRawParameterValue ("mode")->load();
+        if (m == (int) Mode::multi)
+            return processor.getKeySound (note) != nullptr ? col::cyan : juce::Colours::transparentBlack;
+        if (m == (int) Mode::slice && processor.getSound() != nullptr)
+        {
+            const int n = (int) processor.apvts.getRawParameterValue ("slices")->load();
+            return note >= HazeltapeProcessor::firstKey && note < HazeltapeProcessor::firstKey + n ? col::pink
+                                                                                                   : juce::Colours::transparentBlack;
+        }
+        return juce::Colours::transparentBlack;
+    };
+    addAndMakeVisible (piano);
 
     processor.addChangeListener (this);
     for (auto* id : { "start", "end", "mode", "slices", "chop", "gpos", "gspray" })
         processor.apvts.addParameterListener (id, this);
 
-    setResizable (true, true);
-    setResizeLimits (700, 560, 1600, 1100);
-    setSize (900, 640);
-    wave.refresh();
+    message = "Drop a sound on the screen or hit LOAD.";
+    setSize (W, H);
+    setPage (Page::sound);
     updateModeView();
+    wave.refresh();
+    startTimerHz (30);
 }
 
-void HazeltapeEditor::setupKnob (Knob& k, const char* paramId, const char* label)
+Faceplate::~Faceplate()
 {
-    k.slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-    k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 72, 16);
-    k.slider.setColour (juce::Slider::rotarySliderFillColourId, colours::glow);
-    k.slider.setColour (juce::Slider::rotarySliderOutlineColourId, colours::panel);
-    k.slider.setColour (juce::Slider::thumbColourId, colours::cream);
-    k.slider.setColour (juce::Slider::textBoxTextColourId, colours::cream);
-    k.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-    k.label.setText (label, juce::dontSendNotification);
-    k.label.setJustificationType (juce::Justification::centred);
-    k.label.setColour (juce::Label::textColourId, colours::hazel);
-    addAndMakeVisible (k.slider);
-    addAndMakeVisible (k.label);
-    k.attach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (processor.apvts, paramId, k.slider);
-}
-
-HazeltapeEditor::~HazeltapeEditor()
-{
+    stopTimer();
     processor.removeChangeListener (this);
     for (auto* id : { "start", "end", "mode", "slices", "chop", "gpos", "gspray" })
         processor.apvts.removeParameterListener (id, this);
 }
 
-void HazeltapeEditor::changeListenerCallback (juce::ChangeBroadcaster*)
+void Faceplate::changeListenerCallback (juce::ChangeBroadcaster*)
 {
     wave.refresh();
     keys.repaint();
+    piano.repaint();
+    repaint (screenArea);
 }
 
-void HazeltapeEditor::parameterChanged (const juce::String&, float)
+void Faceplate::parameterChanged (const juce::String&, float)
 {
-    juce::Component::SafePointer<HazeltapeEditor> self (this);
+    juce::Component::SafePointer<Faceplate> self (this);
     juce::MessageManager::callAsync ([self] { if (self != nullptr) self->updateModeView(); });
 }
 
-void HazeltapeEditor::updateModeView()
+void Faceplate::setPage (Page p)
 {
-    const auto mode = (hz::Mode) juce::jlimit (0, 3, (int) processor.apvts.getRawParameterValue ("mode")->load());
-    const bool multi = mode == hz::Mode::multi, slice = mode == hz::Mode::slice, grain = mode == hz::Mode::grain;
-    for (auto& k : grainKnobs) { k.slider.setVisible (grain); k.label.setVisible (grain); }
-    freezeButton.setVisible (grain);
-    if (grain != grainLayout) { grainLayout = grain; resized(); }
-
-    wave.setVisible (! multi);
-    keys.setVisible (multi);
-    chopBox.setVisible (slice);
-    slicesSlider.setVisible (slice);
-    slicesLabel.setVisible (slice);
-
-    // Start/End only steer Sampler mode; Root only matters when playing chromatically.
-    for (auto& k : knobs)
+    page = p;
+    const auto& info = pageInfo[(int) p];
+    for (int i = 0; i < 4; ++i)
     {
-        const auto t = k.label.getText();
-        const bool chromatic = mode == hz::Mode::sampler || mode == hz::Mode::grain;
-        const bool relevant = ! (((t == "Start" || t == "End") && mode != hz::Mode::sampler)
-                                 || (t == "Root" && ! chromatic));
-        k.slider.setEnabled (relevant);
-        k.slider.setAlpha (relevant ? 1.0f : 0.35f);
+        auto& k = hero[(size_t) i];
+        const bool has = info.hero[i] != nullptr;
+        attachKnob (k, has ? juce::String (info.hero[i]) : juce::String(), has ? juce::String (info.heroLabels[i]) : juce::String ("--"));
+        k.slider.setEnabled (has);
+        k.label.setAlpha (has ? 1.0f : 0.35f);
+    }
+    for (int i = 0; i < 9; ++i) pageButtons[(size_t) i].setToggleState (i == (int) p, juce::dontSendNotification);
+    lastMode = -1;   // re-apply per-mode enables to the new hero set
+    updateModeView();
+    repaint();
+}
+
+void Faceplate::updateModeView()
+{
+    const int m = juce::jlimit (0, 3, (int) processor.apvts.getRawParameterValue ("mode")->load());
+    const bool modeChanged = m != lastMode;
+
+    for (int i = 0; i < 4; ++i) modeButtons[(size_t) i].setToggleState (i == m, juce::dontSendNotification);
+    wave.setVisible (m != (int) Mode::multi);
+    keys.setVisible (m == (int) Mode::multi);
+
+    const bool sampler = m == (int) Mode::sampler;
+    for (auto* k : { &sStart, &sEnd }) k->slider.setEnabled (sampler);
+    sRoot.slider.setEnabled (m == (int) Mode::sampler || m == (int) Mode::grain);
+    if (page == Page::sound)
+        for (int i : { 1, 2 }) hero[(size_t) i].slider.setEnabled (sampler);
+
+    if (modeChanged)
+    {
+        const int prev = lastMode;
+        lastMode = m;
+        if (m == (int) Mode::grain && page != Page::grain && prev != -1) { setPage (Page::grain); return; }
+        if (prev == (int) Mode::grain && page == Page::grain)            { setPage (Page::sound); return; }
+        if (prev != -1)
+        {
+            if (m == (int) Mode::multi) showMessage ("MULTI: drop sounds on the keys (several at once). Right-click a key to clear.");
+            else if (m == (int) Mode::slice) showMessage ("SLICE: one slice per key from C2. Set the count and chop type on SOUND.");
+            else showMessage (juce::String (modeNames[m]) + " mode");
+        }
     }
 
-    if (multi && ! keysHintShown)
-    {
-        showMessage ("Multi: drop a sound on each key (or several at once). Right-click a key to clear it.");
-        keysHintShown = true;
-    }
+    layoutPanel();
     wave.repaint();
-    keys.repaint();
+    piano.repaint();
 }
 
-void HazeltapeEditor::showMessage (const juce::String& m)
+void Faceplate::timerCallback()
 {
-    status.setText (m, juce::dontSendNotification);
+    const double ph = processor.getPlayheadSeconds();
+    if (ph >= 0.0) reelAngle += 0.12f;
+    reelL.setAngle (reelAngle);
+    reelR.setAngle (reelAngle * 0.93f);
+    miniL.setAngle (reelAngle * 1.6f);
+    miniR.setAngle (reelAngle * 1.5f);
+    vu.setLevel (processor.outputLevel.load());
+    const bool changed = (ph >= 0.0) != (wave.playheadSeconds >= 0.0) || ph >= 0.0;
+    wave.playheadSeconds = ph;
+    if (changed) wave.repaint();
+    repaint (timeArea);
+    repaint (statusArea);
 }
 
-void HazeltapeEditor::paint (juce::Graphics& g)
+//==============================================================================
+void Faceplate::paint (juce::Graphics& g)
 {
-    g.fillAll (colours::bg);
+    // Nebula backdrop with a dark vignette
+    g.drawImage (skin::nebula(), getLocalBounds().toFloat(), juce::RectanglePlacement::fillDestination);
+    juce::ColourGradient vig (juce::Colours::transparentBlack, (float) W * 0.5f, (float) H * 0.3f,
+                              juce::Colours::black.withAlpha (0.65f), 0.0f, (float) H, true);
+    g.setGradientFill (vig);
+    g.fillRect (getLocalBounds());
 
-    auto top = getLocalBounds().reduced (20).removeFromTop (44);
-    g.setColour (colours::cream);
-    g.setFont (juce::FontOptions (32.0f, juce::Font::bold));
-    g.drawText ("Hazeltape", top, juce::Justification::centredLeft);
+    // Reel emblem plate behind the logo
+    skin::drawPlate (g, juce::Rectangle<float> (16.0f, 12.0f, 160.0f, 58.0f), 10.0f, false);
+    {
+        // two tiny reels painted inline so the emblem reads as a tape machine
+        for (float cx : { 58.0f, 134.0f })
+        {
+            g.setColour (col::rim);
+            g.drawEllipse (cx - 20.0f, 21.0f, 40.0f, 40.0f, 2.0f);
+            g.setColour (col::amber.withAlpha (0.8f));
+            g.fillEllipse (cx - 5.0f, 36.0f, 10.0f, 10.0f);
+        }
+        g.setColour (col::rim);
+        g.drawLine (58.0f, 61.0f, 134.0f, 61.0f, 1.5f);
+    }
 
-    g.setColour (colours::hazel);
-    g.setFont (juce::FontOptions (14.0f));
-    g.drawText ("by PHANTOMWAVS  v" + juce::String (JucePlugin_VersionString),
-                top.withTrimmedLeft (190), juce::Justification::centredLeft);
+    // Logo: brush caps, slight slant, hot gradient and glow
+    {
+        juce::GlyphArrangement ga;
+        ga.addLineOfText (Fonts::logo (54.0f), "HAZELTAPE", 0.0f, 0.0f);
+        juce::Path logo;
+        ga.createPath (logo);
+        logo.applyTransform (juce::AffineTransform::shear (-0.12f, 0.0f).translated (194.0f, 54.0f));
+        for (int i = 4; i >= 1; --i)
+        {
+            g.setColour (col::orange.withAlpha (0.07f * (float) (5 - i)));
+            g.strokePath (logo, juce::PathStrokeType ((float) i * 3.0f));
+        }
+        juce::ColourGradient lg (col::gold, 0.0f, 14.0f, col::pink, 0.0f, 58.0f, false);
+        lg.addColour (0.55, col::orange);
+        g.setGradientFill (lg);
+        g.fillPath (logo);
+
+        g.setColour (col::cream.withAlpha (0.85f));
+        g.setFont (Fonts::labelBold (14.0f).withExtraKerningFactor (0.4f));
+        g.drawText ("by PHANTOMWAVS", juce::Rectangle<int> (198, 52, 220, 18), juce::Justification::centredLeft);
+
+        g.setColour (col::cream.withAlpha (0.5f));
+        g.setFont (Fonts::mono (13.0f));
+        g.drawText ("v" + juce::String (JucePlugin_VersionString), juce::Rectangle<int> (420, 52, 70, 18), juce::Justification::centredLeft);
+    }
+
+    // Main faceplate
+    skin::drawPlate (g, juce::Rectangle<float> (8.0f, 116.0f, 984.0f, 436.0f), 16.0f, true);
+    skin::drawPlate (g, deckArea.toFloat(), 10.0f, false);
+
+    // Screen: dark glass with a glowing amber frame
+    {
+        auto s = screenArea.toFloat();
+        for (int i = 3; i >= 1; --i)
+        {
+            g.setColour (col::orange.withAlpha (0.10f * (float) (4 - i)));
+            g.drawRoundedRectangle (s.expanded ((float) i * 2.0f), 10.0f, 2.0f);
+        }
+        g.setColour (col::screen);
+        g.fillRoundedRectangle (s, 10.0f);
+        g.setColour (col::orange.withAlpha (0.85f));
+        g.drawRoundedRectangle (s, 10.0f, 1.6f);
+
+        auto head = s.reduced (12.0f, 6.0f).removeFromTop (20.0f);
+        g.setFont (Fonts::mono (14.0f));
+        g.setColour (col::amber);
+        juce::String sampleName = "NO SAMPLE";
+        juce::String info;
+        if (auto snd = processor.getSound())
+        {
+            sampleName = snd->getName().toUpperCase();
+            info = juce::String (snd->getSourceRate() / 1000.0, 1) + " kHz  "
+                 + (snd->getBuffer().getNumChannels() > 1 ? "STEREO" : "MONO");
+        }
+        const int m = juce::jlimit (0, 3, (int) processor.apvts.getRawParameterValue ("mode")->load());
+        if (m == (int) Mode::multi) { sampleName = "KEY MAP  C2-B3"; info = {}; }
+        g.drawText ("SAMPLE:  " + sampleName, head, juce::Justification::centredLeft);
+        g.setColour (col::amber.withAlpha (0.7f));
+        g.drawText (info, head, juce::Justification::centredRight);
+
+        g.setColour (col::orange.withAlpha (0.35f));
+        g.drawHorizontalLine (timeArea.getY() - 2, s.getX() + 10.0f, s.getRight() - 10.0f);
+    }
+
+    // Transport readout
+    {
+        auto t = timeArea.toFloat();
+        const double ph = processor.getPlayheadSeconds();
+        double len = 0.0;
+        if (auto snd = processor.getSound()) len = snd->getBuffer().getNumSamples() / juce::jmax (1.0, snd->getSourceRate());
+
+        auto left = t.removeFromLeft (190.0f);
+        g.setColour (ph >= 0.0 ? col::gold : col::amber.withAlpha (0.6f));
+        g.setFont (Fonts::mono (30.0f));
+        g.drawText (formatTime (ph >= 0.0 ? ph : 0.0), left, juce::Justification::centredLeft);
+
+        auto right = t.reduced (4.0f, 8.0f);
+        auto row1 = right.removeFromTop (right.getHeight() * 0.5f);
+        g.setFont (Fonts::labelBold (13.0f));
+        g.setColour (col::cream.withAlpha (0.6f));
+        g.drawText ("LENGTH", row1.removeFromLeft (60.0f), juce::Justification::centredLeft);
+        g.setColour (col::amber);
+        g.setFont (Fonts::mono (15.0f));
+        g.drawText (formatTime (len), row1, juce::Justification::centredLeft);
+
+        const bool looping = processor.apvts.getRawParameterValue ("loop")->load() > 0.5f;
+        const bool rev = processor.apvts.getRawParameterValue ("reverse")->load() > 0.5f;
+        g.setFont (Fonts::labelBold (13.0f));
+        auto tagLoop = right.removeFromLeft (56.0f).reduced (2.0f, 3.0f);
+        auto tagRev  = right.removeFromLeft (76.0f).reduced (2.0f, 3.0f);
+        for (auto [rect, on, txt, c] : { std::tuple<juce::Rectangle<float>, bool, const char*, juce::Colour> { tagLoop, looping, "LOOP", col::gold },
+                                         { tagRev, rev, "REVERSE", col::violet } })
+        {
+            g.setColour (on ? c.withAlpha (0.25f) : juce::Colours::transparentBlack);
+            g.fillRoundedRectangle (rect, 3.0f);
+            g.setColour (on ? c : col::cream.withAlpha (0.25f));
+            g.drawRoundedRectangle (rect, 3.0f, 1.0f);
+            g.drawText (txt, rect, juce::Justification::centred);
+        }
+
+        // level bars
+        const float lvl = juce::jlimit (0.0f, 1.0f, processor.outputLevel.load());
+        auto bars = right.reduced (6.0f, 2.0f);
+        const int nb = 14;
+        const float bw = bars.getWidth() / (float) nb;
+        for (int i = 0; i < nb; ++i)
+        {
+            const float th = (float) (i + 1) / (float) nb;
+            const auto c = i < 9 ? col::amber : (i < 12 ? col::gold : col::pink);
+            g.setColour (lvl >= th * 0.9f ? c : c.withAlpha (0.12f));
+            g.fillRoundedRectangle (bars.getX() + (float) i * bw + 1.0f, bars.getY(), bw - 2.0f, bars.getHeight(), 1.5f);
+        }
+    }
+
+    // Page panel
+    {
+        auto pr = panelArea.toFloat();
+        const auto pc = pageColours[(int) page];
+        for (int i = 3; i >= 1; --i)
+        {
+            g.setColour (pc.withAlpha (0.08f * (float) (4 - i)));
+            g.drawRoundedRectangle (pr.expanded ((float) i * 2.0f), 12.0f, 2.0f);
+        }
+        g.setColour (juce::Colours::black.withAlpha (0.45f));
+        g.fillRoundedRectangle (pr, 12.0f);
+        g.setColour (pc.withAlpha (0.8f));
+        g.drawRoundedRectangle (pr, 12.0f, 1.5f);
+
+        g.setColour (pc);
+        g.setFont (Fonts::labelBold (22.0f).withExtraKerningFactor (0.3f));
+        g.drawText (pageName (page), pr.removeFromTop (42.0f).reduced (40.0f, 0.0f), juce::Justification::centred);
+
+        if (comingSoon[(int) page][0] != 0)
+        {
+            g.setColour (col::cream.withAlpha (0.7f));
+            g.setFont (Fonts::labelBold (16.0f));
+            g.drawText ("COMING NEXT", pr.removeFromTop (60.0f), juce::Justification::centredBottom);
+            g.setFont (Fonts::label (15.0f));
+            g.setColour (col::cream.withAlpha (0.55f));
+            g.drawFittedText (comingSoon[(int) page], pr.removeFromTop (80.0f).toNearestInt().reduced (10, 4),
+                              juce::Justification::centredTop, 4);
+        }
+    }
+
+    // Hero encoder separators
+    g.setColour (col::rim.withAlpha (0.5f));
+    for (int i = 1; i < 4; ++i)
+    {
+        const int x = heroArea.getX() + heroArea.getWidth() * i / 4;
+        g.drawVerticalLine (x, (float) heroArea.getY() + 14.0f, (float) heroArea.getBottom() - 14.0f);
+    }
+
+    // Section labels
+    g.setFont (Fonts::labelBold (12.0f).withExtraKerningFactor (0.3f));
+    g.setColour (col::cream.withAlpha (0.45f));
+    g.drawText ("PERFORM", juce::Rectangle<int> (22, 554, 200, 12), juce::Justification::centredLeft);
+    g.drawText ("CHOP REPEAT", juce::Rectangle<int> (268, 554, 200, 12), juce::Justification::centredLeft);
+    g.drawText ("MEMORY", juce::Rectangle<int> (524, 554, 160, 12), juce::Justification::centredLeft);
+
+    // Status box
+    {
+        auto st = statusArea.toFloat();
+        g.setColour (juce::Colours::black.withAlpha (0.55f));
+        g.fillRoundedRectangle (st, 10.0f);
+        g.setColour (col::gold.withAlpha (0.6f));
+        g.drawRoundedRectangle (st, 10.0f, 1.2f);
+
+        const int m = juce::jlimit (0, 3, (int) processor.apvts.getRawParameterValue ("mode")->load());
+        auto inner = st.reduced (10.0f, 5.0f);
+        auto top = inner.removeFromTop (20.0f);
+        const float cw = top.getWidth() / 4.0f;
+        auto cell = [&] (const juce::String& k, const juce::String& v, juce::Colour c)
+        {
+            auto r = top.removeFromLeft (cw);
+            g.setFont (Fonts::labelBold (11.0f));
+            g.setColour (col::cream.withAlpha (0.5f));
+            g.drawText (k, r.removeFromLeft (r.getWidth() * 0.42f), juce::Justification::centredLeft);
+            g.setFont (Fonts::mono (13.0f));
+            g.setColour (c);
+            g.drawText (v, r, juce::Justification::centredLeft);
+        };
+        int loadedKeys = 0;
+        for (int n = HazeltapeProcessor::firstKey; n < HazeltapeProcessor::firstKey + HazeltapeProcessor::numKeys; ++n)
+            if (processor.getKeySound (n) != nullptr) ++loadedKeys;
+        cell ("MODE", juce::String (modeNames[m]).substring (0, 4), modeCols[m]);
+        cell ("SRC", m == (int) Mode::multi ? juce::String (loadedKeys) + "/24" : (processor.getSound() != nullptr ? "FILE" : "--"), col::cyan);
+        cell ("VOX", juce::String (processor.getActiveVoices()) + "/12", col::gold);
+        cell ("CPU", juce::String (juce::roundToInt (processor.getCpuLoad() * 100.0f)) + "%", col::pink);
+
+        g.setFont (Fonts::label (14.0f));
+        g.setColour (col::amber.withAlpha (0.85f));
+        g.drawFittedText (message, inner.toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
+    }
+
+    // Piano bed
+    skin::drawPlate (g, piano.getBounds().toFloat().expanded (6.0f, 6.0f), 10.0f, true);
+}
+
+void Faceplate::resized()
+{
+    // Header
+    loadButton.setBounds (640, 18, 100, 38);
+    loopToggle.setBounds (754, 20, 96, 34);
+    reverseToggle.setBounds (856, 20, 128, 34);
+    for (int i = 0; i < 4; ++i) modeButtons[(size_t) i].setBounds (198 + i * 134, 76, 126, 32);
+
+    // Deck (left)
+    deckArea = { 20, 128, 166, 346 };
+    reelL.setBounds (26, 138, 78, 78);
+    reelR.setBounds (102, 138, 78, 78);
+    vu.setBounds (30, 226, 146, 90);
+    master.slider.setBounds (53, 340, 100, 100);
+    master.label.setBounds (33, 322, 140, 18);
+
+    // Screen (centre)
+    screenArea = { 198, 128, 530, 262 };
+    auto inner = screenArea.reduced (12, 6);
+    inner.removeFromTop (24);
+    auto transport = inner.removeFromBottom (56);
+    wave.setBounds (inner.reduced (0, 4));
+    keys.setBounds (inner.reduced (0, 4));
+    miniL.setBounds (transport.getX(), transport.getY() + 6, 44, 44);
+    miniR.setBounds (transport.getX() + 46, transport.getY() + 6, 44, 44);
+    timeArea = transport.withTrimmedLeft (100);
+
+    // Hero encoders (under the screen)
+    heroArea = { 198, 394, 530, 82 };
+    for (int i = 0; i < 4; ++i)
+    {
+        auto cell = juce::Rectangle<int> (heroArea.getX() + i * heroArea.getWidth() / 4, heroArea.getY(),
+                                          heroArea.getWidth() / 4, heroArea.getHeight());
+        hero[(size_t) i].label.setBounds (cell.removeFromBottom (20));
+        hero[(size_t) i].slider.setBounds (cell.withSizeKeepingCentre (62, 62));
+    }
+
+    // Page panel (right)
+    panelArea = { 740, 128, 240, 348 };
+    pagePrev.setBounds (panelArea.getX() + 8, panelArea.getY() + 8, 30, 26);
+    pageNext.setBounds (panelArea.getRight() - 38, panelArea.getY() + 8, 30, 26);
+    layoutPanel();
+
+    // Page keys
+    for (int i = 0; i < 9; ++i) pageButtons[(size_t) i].setBounds (20 + i * 107, 486, 101, 54);
+
+    // Perform pads + status
+    for (int i = 0; i < 8; ++i)
+    {
+        const int gap = (i >= 3 ? 10 : 0) + (i >= 6 ? 10 : 0);
+        pads[(size_t) i].setBounds (20 + i * 82 + gap, 568, 76, 48);
+    }
+    statusArea = { 708, 566, 272, 52 };
+
+    // Piano: C1..C5 = 29 white keys, real layout
+    piano.setBounds (22, 632, 956, 70);
+    piano.setKeyWidth ((float) piano.getWidth() / 29.0f);
+    piano.setBlackNoteLengthProportion (0.62f);
+}
+
+void Faceplate::layoutPanel()
+{
+    for (auto* k : { &sTune, &sFine, &sRoot, &sVel, &sStart, &sEnd, &eA, &eD, &eS, &eR })
+    { k->slider.setVisible (false); k->label.setVisible (false); }
+    for (auto& k : gKnobs) { k.slider.setVisible (false); k.label.setVisible (false); }
+    freezeToggle.setVisible (false);
+    slicesSlider.setVisible (false);
+    slicesLabel.setVisible (false);
+    chopBox.setVisible (false);
+
+    auto area = panelArea.reduced (8).withTrimmedTop (36);
+    auto place = [] (Knob& k, juce::Rectangle<int> cell)
+    {
+        k.label.setBounds (cell.removeFromTop (16));
+        k.slider.setBounds (cell.reduced (4, 0));
+        k.slider.setVisible (true);
+        k.label.setVisible (true);
+    };
+    auto grid = [&] (std::initializer_list<Knob*> ks, int cols, int rowH)
+    {
+        int i = 0;
+        const int cw = area.getWidth() / cols;
+        for (auto* k : ks)
+        {
+            place (*k, { area.getX() + (i % cols) * cw, area.getY() + (i / cols) * rowH, cw, rowH - 4 });
+            ++i;
+        }
+    };
+
+    if (page == Page::sound)
+    {
+        grid ({ &sTune, &sFine, &sRoot, &sVel, &sStart, &sEnd }, 3, 96);
+        const int m = (int) processor.apvts.getRawParameterValue ("mode")->load();
+        if (m == (int) Mode::slice)
+        {
+            auto row = area.withTrimmedTop (200).removeFromTop (28);
+            slicesLabel.setBounds (row.removeFromLeft (60));
+            slicesSlider.setBounds (row.removeFromLeft (130));
+            auto row2 = area.withTrimmedTop (236).removeFromTop (28);
+            row2.removeFromLeft (60);
+            chopBox.setBounds (row2.removeFromLeft (130));
+            slicesLabel.setVisible (true);
+            slicesSlider.setVisible (true);
+            chopBox.setVisible (true);
+        }
+    }
+    else if (page == Page::env)
+    {
+        grid ({ &eA, &eD, &eS, &eR }, 2, 130);
+    }
+    else if (page == Page::grain)
+    {
+        grid ({ &gKnobs[0], &gKnobs[1], &gKnobs[2], &gKnobs[3], &gKnobs[4], &gKnobs[5], &gKnobs[6], &gKnobs[7] }, 3, 96);
+        const int cw = area.getWidth() / 3;
+        freezeToggle.setBounds (area.getX() + 2 * cw - 10, area.getY() + 2 * 96 + 30, cw + 10, 30);
+        freezeToggle.setVisible (true);
+    }
+}
+
+//==============================================================================
+HazeltapeEditor::HazeltapeEditor (HazeltapeProcessor& p)
+    : AudioProcessorEditor (&p), face (p)
+{
+    face.setLookAndFeel (&lnf);
+    addAndMakeVisible (face);
+
+    setResizable (true, true);
+    if (auto* c = getConstrainer())
+    {
+        c->setFixedAspectRatio ((double) Faceplate::W / (double) Faceplate::H);
+        c->setSizeLimits (Faceplate::W * 6 / 10, Faceplate::H * 6 / 10, Faceplate::W * 2, Faceplate::H * 2);
+    }
+    setSize (Faceplate::W, Faceplate::H);
+
+}
+
+HazeltapeEditor::~HazeltapeEditor()
+{
+    face.setLookAndFeel (nullptr);
 }
 
 void HazeltapeEditor::resized()
 {
-    auto area = getLocalBounds().reduced (20);
-    auto top = area.removeFromTop (44);
-    loadButton.setBounds (top.removeFromRight (90).reduced (0, 6));
-    top.removeFromRight (10);
-    reverseButton.setBounds (top.removeFromRight (100));
-    loopButton.setBounds (top.removeFromRight (80));
-
-    area.removeFromTop (6);
-    auto modeRow = area.removeFromTop (28);
-    modeBox.setBounds (modeRow.removeFromLeft (130));
-    modeRow.removeFromLeft (16);
-    chopBox.setBounds (modeRow.removeFromLeft (120));
-    modeRow.removeFromLeft (16);
-    slicesLabel.setBounds (modeRow.removeFromLeft (50));
-    slicesSlider.setBounds (modeRow.removeFromLeft (110));
-    area.removeFromTop (8);
-
-    status.setBounds (area.removeFromBottom (20));
-    area.removeFromBottom (6);
-
-    if (grainLayout)
-    {
-        auto grainArea = area.removeFromBottom (110);
-        freezeButton.setBounds (grainArea.removeFromRight (90).withSizeKeepingCentre (90, 28));
-        const int gw = grainArea.getWidth() / (int) grainKnobs.size();
-        for (size_t i = 0; i < grainKnobs.size(); ++i)
-        {
-            juce::Rectangle<int> cell (grainArea.getX() + (int) i * gw, grainArea.getY(), gw, grainArea.getHeight());
-            grainKnobs[i].label.setBounds (cell.removeFromTop (16));
-            grainKnobs[i].slider.setBounds (cell.reduced (6, 2));
-        }
-        area.removeFromBottom (8);
-    }
-    auto knobArea = area.removeFromBottom (juce::jmin (220, area.getHeight() / 2));
-    area.removeFromBottom (12);
-    wave.setBounds (area);
-    keys.setBounds (area);
-    wave.refresh();
-
-    // Two rows: pitch + envelope on top, the rest below.
-    const int perRow = 6;
-    auto rowH = knobArea.getHeight() / 2;
-    for (size_t i = 0; i < knobs.size(); ++i)
-    {
-        const int row = (int) i / perRow, col = (int) i % perRow;
-        const int w = knobArea.getWidth() / perRow;
-        juce::Rectangle<int> cell (knobArea.getX() + col * w, knobArea.getY() + row * rowH, w, rowH);
-        knobs[i].label.setBounds (cell.removeFromTop (16));
-        knobs[i].slider.setBounds (cell.reduced (6, 2));
-    }
+    const float scale = (float) getWidth() / (float) Faceplate::W;
+    face.setBounds (0, 0, Faceplate::W, Faceplate::H);
+    face.setTransform (juce::AffineTransform::scale (scale));
 }

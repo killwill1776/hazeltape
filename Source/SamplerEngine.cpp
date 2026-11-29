@@ -380,7 +380,24 @@ void SamplerEngine::setParams (const SamplerParams& p)
 
 void SamplerEngine::render (juce::AudioBuffer<float>& out, juce::MidiBuffer& midi)
 {
+    if (panicRequested.exchange (false))
+        synth.allNotesOff (0, false);
+
     synth.renderNextBlock (out, midi, 0, out.getNumSamples());
+
+    int active = 0;
+    double pos = -1.0;
+    for (int i = 0; i < synth.getNumVoices(); ++i)
+        if (auto* v = dynamic_cast<SampleVoice*> (synth.getVoice (i)))
+            if (v->isVoiceActive())
+            {
+                ++active;
+                if (pos < 0.0)
+                    if (auto* s = dynamic_cast<SampleSound*> (v->getCurrentlyPlayingSound().get()))
+                        pos = v->getPlayPositionSamples() / s->getSourceRate();
+            }
+    activeVoices.store (active);
+    playheadSeconds.store (pos);
 }
 
 int SamplerEngine::indexOfSound (int keyNote) const

@@ -87,6 +87,9 @@ namespace hz
         void controllerMoved (int, int) override {}
         void renderNextBlock (juce::AudioBuffer<float>&, int startSample, int numSamples) override;
 
+        // For the UI (read on the audio thread by the engine, published as atomics).
+        double getPlayPositionSamples() const noexcept { return voiceMode == Mode::grain ? playhead : position; }
+
     private:
         void updateIncrement (const SampleSound&);
         void currentRegion (const SampleSound&, double& lo, double& hi) const;
@@ -137,6 +140,11 @@ namespace hz
         void loadBuffer (juce::AudioBuffer<float>&& data, double rate, const juce::String& name, int keyNote = -1);
 
         SampleSound::Ptr getMainSound() const;
+
+        // UI feedback, safe to read from any thread.
+        std::atomic<int>    activeVoices { 0 };
+        std::atomic<double> playheadSeconds { -1.0 };   // -1 = nothing playing
+        void panic() { panicRequested = true; }
         SampleSound::Ptr getKeySound (int midiNote) const;
 
         static constexpr int numVoices = 12;
@@ -149,6 +157,7 @@ namespace hz
         juce::Synthesiser synth;
         SamplerParams params;
         std::atomic<int> mode { 0 };
+        std::atomic<bool> panicRequested { false };
         juce::AudioFormatManager formats;
     };
 }

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(Hazeltape VERSION 0.4.0)
+project(Hazeltape VERSION 0.5.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -45,10 +45,19 @@ juce_add_plugin(Hazeltape
     COPY_PLUGIN_AFTER_BUILD     FALSE
 )
 
+juce_add_binary_data(HazeltapeAssets SOURCES
+    Resources/nebula.jpg
+    Resources/PermanentMarker-Regular.ttf
+    Resources/Rajdhani-SemiBold.ttf
+    Resources/Rajdhani-Bold.ttf
+    Resources/ShareTechMono-Regular.ttf
+)
+
 target_sources(Hazeltape PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
     Source/SamplerEngine.cpp
+    Source/Skin.cpp
 )
 
 target_compile_definitions(Hazeltape PUBLIC
@@ -60,6 +69,7 @@ target_compile_definitions(Hazeltape PUBLIC
 
 target_link_libraries(Hazeltape
     PRIVATE
+        HazeltapeAssets
         juce::juce_audio_utils
         juce::juce_dsp
     PUBLIC

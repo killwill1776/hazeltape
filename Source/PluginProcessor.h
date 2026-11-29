@@ -46,6 +46,14 @@ public:
     static constexpr int firstKey = 48, numKeys = 24;
 
     juce::AudioProcessorValueTreeState apvts;
+
+    // UI feedback
+    juce::MidiKeyboardState keyboardState;
+    std::atomic<float> outputLevel { 0.0f };    // smoothed peak, linear
+    float getCpuLoad() const { return (float) loadMeasurer.getLoadAsProportion(); }
+    int getActiveVoices() const { return engine.activeVoices.load(); }
+    double getPlayheadSeconds() const { return engine.playheadSeconds.load(); }
+    void panic() { engine.panic(); keyboardState.allNotesOff (0); }
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
 private:
@@ -53,6 +61,7 @@ private:
 
     hz::SamplerEngine engine;
     juce::SmoothedValue<float> outGain;
+    juce::AudioProcessLoadMeasurer loadMeasurer;
 
     struct Raw
     {
