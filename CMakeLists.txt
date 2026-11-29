@@ -1,0 +1,68 @@
+cmake_minimum_required(VERSION 3.22)
+
+project(Hazeltape VERSION 0.1.0)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Apple Silicon + Intel in one binary; macOS 11+.
+if(APPLE)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "" FORCE)
+    if(NOT CMAKE_OSX_ARCHITECTURES)
+        set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "" FORCE)
+    endif()
+endif()
+
+include(FetchContent)
+FetchContent_Declare(
+    JUCE
+    GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+    GIT_TAG        8.0.9
+    GIT_SHALLOW    TRUE
+)
+FetchContent_MakeAvailable(JUCE)
+
+set(HZ_FORMATS VST3 Standalone)
+if(APPLE)
+    list(APPEND HZ_FORMATS AU)
+endif()
+
+juce_add_plugin(Hazeltape
+    COMPANY_NAME                "PHANTOMWAVS"
+    COMPANY_WEBSITE             "https://github.com/killwill1776/phantomwavs-releases"
+    BUNDLE_ID                   "com.phantomwavs.hazeltape"
+    PLUGIN_MANUFACTURER_CODE    Phwv
+    PLUGIN_CODE                 Hztp
+    PRODUCT_NAME                "Hazeltape"
+    FORMATS                     ${HZ_FORMATS}
+    IS_SYNTH                    TRUE
+    NEEDS_MIDI_INPUT            TRUE
+    NEEDS_MIDI_OUTPUT           FALSE
+    IS_MIDI_EFFECT              FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    AU_MAIN_TYPE                kAudioUnitType_MusicDevice
+    VST3_CATEGORIES             Instrument Sampler
+    COPY_PLUGIN_AFTER_BUILD     FALSE
+)
+
+target_sources(Hazeltape PRIVATE
+    Source/PluginProcessor.cpp
+    Source/PluginEditor.cpp
+)
+
+target_compile_definitions(Hazeltape PUBLIC
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_VST3_CAN_REPLACE_VST2=0
+    JUCE_DISPLAY_SPLASH_SCREEN=0
+)
+
+target_link_libraries(Hazeltape
+    PRIVATE
+        juce::juce_audio_utils
+        juce::juce_dsp
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags
+)

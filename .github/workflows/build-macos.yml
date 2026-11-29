@@ -1,0 +1,51 @@
+name: Build macOS
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache JUCE download
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: juce-8.0.9-${{ runner.os }}
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Ad-hoc sign
+        run: |
+          ART=build/Hazeltape_artefacts/Release
+          codesign --force --deep --sign - "$ART/AU/Hazeltape.component"
+          codesign --force --deep --sign - "$ART/VST3/Hazeltape.vst3"
+          codesign --force --deep --sign - "$ART/Standalone/Hazeltape.app"
+
+      - name: Verify binaries
+        run: |
+          ART=build/Hazeltape_artefacts/Release
+          lipo -info "$ART/AU/Hazeltape.component/Contents/MacOS/Hazeltape"
+          lipo -info "$ART/VST3/Hazeltape.vst3/Contents/MacOS/Hazeltape"
+
+      - name: Package
+        run: |
+          ART=build/Hazeltape_artefacts/Release
+          mkdir -p dist
+          ditto -c -k --keepParent "$ART/AU/Hazeltape.component" dist/Hazeltape-AU.zip
+          ditto -c -k --keepParent "$ART/VST3/Hazeltape.vst3" dist/Hazeltape-VST3.zip
+          ditto -c -k --keepParent "$ART/Standalone/Hazeltape.app" dist/Hazeltape-Standalone.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hazeltape-macOS
+          path: dist/*.zip
