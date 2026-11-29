@@ -37,7 +37,13 @@ public:
 
     // Message thread. Empty string = success, otherwise a message for the UI.
     juce::String loadSample (const juce::File& file);
-    hz::SampleSound::Ptr getSound() const { return engine.getCurrentSound(); }
+    juce::String loadKeySample (int midiNote, const juce::File& file);
+    void clearKeySample (int midiNote);
+    hz::SampleSound::Ptr getSound() const { return engine.getMainSound(); }
+    hz::SampleSound::Ptr getKeySound (int note) const { return engine.getKeySound (note); }
+
+    // Keys shown in Multi mode: C2..B3, the same 24 the OP-1 drum sampler uses.
+    static constexpr int firstKey = 48, numKeys = 24;
 
     juce::AudioProcessorValueTreeState apvts;
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
@@ -51,7 +57,8 @@ private:
     struct Raw
     {
         std::atomic<float>* start {}, *end {}, *loop {}, *reverse {}, *tune {}, *fine {}, *root {},
-                           *attack {}, *decay {}, *sustain {}, *release {}, *velSens {}, *output {};
+                           *attack {}, *decay {}, *sustain {}, *release {}, *velSens {}, *output {},
+                           *mode {}, *slices {}, *chop {};
     } raw;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HazeltapeProcessor)

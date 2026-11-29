@@ -25,7 +25,8 @@ HazeltapeProcessor::HazeltapeProcessor()
 {
     auto p = [this] (const char* id) { return apvts.getRawParameterValue (id); };
     raw = { p ("start"), p ("end"), p ("loop"), p ("reverse"), p ("tune"), p ("fine"), p ("root"),
-            p ("attack"), p ("decay"), p ("sustain"), p ("release"), p ("velsens"), p ("output") };
+            p ("attack"), p ("decay"), p ("sustain"), p ("release"), p ("velsens"), p ("output"),
+            p ("mode"), p ("slices"), p ("chop") };
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout HazeltapeProcessor::createLayout()
@@ -55,6 +56,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout HazeltapeProcessor::createLa
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "output", 1 }, "Output",
                                                   NRange (-60.0f, 6.0f, 0.1f), 0.0f,
                                                   AudioParameterFloatAttributes().withLabel ("dB")));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "mode", 1 }, "Mode",
+                                                   StringArray { "Sampler", "Slice", "Multi" }, 0));
+    l.add (std::make_unique<AudioParameterInt>    (ParameterID { "slices", 1 }, "Slices", 2, hz::maxSlices, 24));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "chop", 1 }, "Chop",
+                                                   StringArray { "Equal", "Transient" }, 0));
     return l;
 }
 
@@ -72,6 +78,10 @@ hz::SamplerParams HazeltapeProcessor::readParams() const
     s.sustain   = raw.sustain->load();
     s.release   = raw.release->load();
     s.velSens   = raw.velSens->load();
+    s.mode      = (hz::Mode) juce::jlimit (0, 2, (int) raw.mode->load());
+    s.sliceCount = (int) raw.slices->load();
+    s.sliceTransient = raw.chop->load() > 0.5f;
+    s.sliceBaseNote = firstKey;
     return s;
 }
 
@@ -114,6 +124,27 @@ juce::String HazeltapeProcessor::loadSample (const juce::File& file)
     return err;
 }
 
+static juce::Identifier keyId (int note) { return "key" + juce::String (note); }
+
+juce::String HazeltapeProcessor::loadKeySample (int midiNote, const juce::File& file)
+{
+    auto err = engine.loadKeyFile (midiNote, file);
+    if (err.isEmpty())
+    {
+        apvts.state.getOrCreateChildWithName ("Keys", nullptr)
+             .setProperty (keyId (midiNote), file.getFullPathName(), nullptr);
+        sendChangeMessage();
+    }
+    return err;
+}
+
+void HazeltapeProcessor::clearKeySample (int midiNote)
+{
+    engine.clearKey (midiNote);
+    apvts.state.getOrCreateChildWithName ("Keys", nullptr).removeProperty (keyId (midiNote), nullptr);
+    sendChangeMessage();
+}
+
 juce::AudioProcessorEditor* HazeltapeProcessor::createEditor()
 {
     return new HazeltapeEditor (*this);
@@ -135,6 +166,16 @@ void HazeltapeProcessor::setStateInformation (const void* data, int sizeInBytes)
             const juce::File f (apvts.state.getProperty ("samplePath").toString());
             if (f.existsAsFile())
                 engine.loadFile (f);
+
+            for (int n = 0; n < 128; ++n) engine.clearKey (n);
+            const auto keys = apvts.state.getChildWithName ("Keys");
+            for (int i = 0; i < keys.getNumProperties(); ++i)
+            {
+                const auto name = keys.getPropertyName (i).toString();
+                const juce::File kf (keys.getProperty (name).toString());
+                if (name.startsWith ("key") && kf.existsAsFile())
+                    engine.loadKeyFile (name.substring (3).getIntValue(), kf);
+            }
             sendChangeMessage();
         }
 }

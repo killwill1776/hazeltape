@@ -23,8 +23,18 @@ static juce::AudioBuffer<float> makeTone (double seconds = 1.0)
     return b;
 }
 
+// JUCE's all-notes-off lets voices release, so flush a full second of silence between plays.
+static void flush (hz::SamplerEngine& eng)
+{
+    juce::AudioBuffer<float> junk (2, 48000);
+    juce::MidiBuffer midi;
+    midi.addEvent (juce::MidiMessage::allSoundOff (1), 0);
+    eng.render (junk, midi);
+}
+
 static juce::AudioBuffer<float> play (hz::SamplerEngine& eng, int note, int samples, int noteOffAt = -1)
 {
+    flush (eng);
     juce::AudioBuffer<float> out (2, samples);
     out.clear();
     const int block = 256;
@@ -34,7 +44,10 @@ static juce::AudioBuffer<float> play (hz::SamplerEngine& eng, int note, int samp
         juce::AudioBuffer<float> chunk (2, n);
         chunk.clear();
         juce::MidiBuffer midi;
-        if (pos == 0) midi.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) 127), 0);
+        if (pos == 0)
+        {
+            midi.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) 127), 0);
+        }
         if (noteOffAt >= pos && noteOffAt < pos + n)
             midi.addEvent (juce::MidiMessage::noteOff (1, note), noteOffAt - pos);
         eng.render (chunk, midi);
@@ -144,6 +157,71 @@ int main()
         eng.render (out, midi);
         CHECK (out.getMagnitude (0, 0, 4096) > 0.0f && std::isfinite (out.getSample (0, 4000)),
                "12-note chord renders");
+    }
+
+    // ---------- Slice mode ----------
+    {
+        hz::SamplerEngine eng;
+        eng.prepare (hostRate, 256);
+        eng.loadBuffer (makeTone(), srcRate, "tone");
+        auto sp = p; sp.mode = hz::Mode::slice; sp.sliceCount = 4;
+        eng.setParams (sp);
+        auto first = play (eng, 48, 9000);   // slice 1 = quietest quarter
+        auto last  = play (eng, 51, 9000);   // slice 4 = loudest quarter
+        CHECK (rms (last, 500, 8000) > 3.0f * rms (first, 500, 8000), "slice keys play different parts of the sound");
+        const double hz = estimateHz (last, 500, 8000);
+        std::printf ("      slice 4 pitch: %.1f Hz (expect ~441)\n", hz);
+        CHECK (std::abs (hz - 441.0) < 12.0, "slices play at original pitch, not chromatic");
+        auto wrap = play (eng, 52, 9000);    // 5th key wraps back to slice 1
+        std::printf ("      wrap %g first %g\n", rms (wrap, 500, 8000), rms (first, 500, 8000));
+        CHECK (std::abs (rms (wrap, 500, 8000) - rms (first, 500, 8000)) < 0.01f, "keys past the last slice wrap around");
+        auto shortOut = play (eng, 48, 30000);
+        CHECK (rms (shortOut, 14000, 30000) < 1.0e-4f, "a slice stops at its own end");
+    }
+    {
+        // Four bursts at known spots; transient chop must find them.
+        const int n = (int) srcRate;
+        juce::AudioBuffer<float> b (1, n);
+        b.clear();
+        const int starts[] = { 0, 11025, 22050, 33075 };
+        for (int s : starts)
+            for (int i = 0; i < 4000; ++i)
+                b.setSample (0, s + i, 0.6f * (float) std::sin (0.05 * i) * std::exp (-i / 1500.0f));
+        hz::SamplerEngine eng;
+        eng.prepare (hostRate, 256);
+        eng.loadBuffer (std::move (b), srcRate, "bursts");
+        auto snd = eng.getMainSound();
+        std::array<int, hz::maxSlices + 1> bounds {};
+        const int count = snd->computeSlices (4, true, bounds);
+        bool ok = count == 4;
+        for (int i = 1; i < 4 && ok; ++i) ok = std::abs (bounds[(size_t) i] - starts[i]) < 600;
+        std::printf ("      transient cuts: %d %d %d %d\n", bounds[0], bounds[1], bounds[2], bounds[3]);
+        CHECK (ok, "transient chop lands on the hits");
+    }
+    // ---------- Multi mode ----------
+    {
+        hz::SamplerEngine eng;
+        eng.prepare (hostRate, 256);
+        eng.loadBuffer (makeTone(), srcRate, "main");
+        eng.loadBuffer (makeTone(), srcRate, "key50", 50);
+        auto mp = p; mp.mode = hz::Mode::multi;
+        eng.setParams (mp);
+        auto on  = play (eng, 50, 24000);
+        auto off = play (eng, 52, 24000);
+        CHECK (rms (on, 2000, 22000) > 0.05f, "Multi: a loaded key plays its own sound");
+        std::printf ("      empty key rms %g first %g\n", rms (off, 0, 24000), rms (off, 0, 256));
+        CHECK (rms (off, 0, 24000) < 1.0e-6f, "Multi: an empty key stays silent (main sound is off)");
+        const double hz = estimateHz (on, 2000, 22000);
+        CHECK (std::abs (hz - 441.0) < 6.0, "Multi: keys play at original pitch");
+
+        eng.clearKey (50);
+        auto cleared = play (eng, 50, 4800);
+        CHECK (rms (cleared, 0, 4800) < 1.0e-6f, "Multi: clearing a key silences it");
+
+        auto sp = p; sp.mode = hz::Mode::sampler;
+        eng.setParams (sp);
+        auto back = play (eng, 60, 4800);
+        CHECK (rms (back, 500, 4800) > 0.0f, "switching back to Sampler uses the main sound again");
     }
 
     std::printf ("\n%s (%d failures)\n", failures == 0 ? "ALL PASSED" : "FAILURES", failures);

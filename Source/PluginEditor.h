@@ -42,9 +42,33 @@ namespace hz
 
         HazeltapeProcessor& proc;
         std::vector<float> peaks;   // one max-abs value per pixel column
+        int sampleLength = 0;
         juce::String name;
         bool dragHover = false;
         int dragging = 0;           // 0 none, 1 start, 2 end
+    };
+
+    // Multi mode: 24 keys (C2..B3). Drop a file on a key; right-click to clear.
+    class KeyStrip final : public juce::Component,
+                           public juce::FileDragAndDropTarget
+    {
+    public:
+        explicit KeyStrip (HazeltapeProcessor& p) : proc (p) {}
+
+        void paint (juce::Graphics&) override;
+        void mouseUp (const juce::MouseEvent&) override;
+
+        bool isInterestedInFileDrag (const juce::StringArray&) override { return true; }
+        void fileDragMove (const juce::StringArray&, int x, int) override { hoverKey = keyAt (x); repaint(); }
+        void fileDragExit (const juce::StringArray&) override              { hoverKey = -1; repaint(); }
+        void filesDropped (const juce::StringArray&, int x, int) override;
+
+        std::function<void (const juce::String&)> onMessage;
+
+    private:
+        int keyAt (int x) const;
+        HazeltapeProcessor& proc;
+        int hoverKey = -1;
     };
 }
 
@@ -72,13 +96,22 @@ private:
     };
 
     HazeltapeProcessor& processor;
+    void updateModeView();
+
     hz::WaveView wave;
+    hz::KeyStrip keys;
+    juce::ComboBox modeBox, chopBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modeAttach, chopAttach;
+    juce::Slider slicesSlider;
+    juce::Label slicesLabel;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> slicesAttach;
     juce::TextButton loadButton { "Load" };
     juce::ToggleButton loopButton { "Loop" }, reverseButton { "Reverse" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> loopAttach, reverseAttach;
     std::array<Knob, 11> knobs;
     juce::Label status;
     std::unique_ptr<juce::FileChooser> chooser;
+    bool keysHintShown = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HazeltapeEditor)
 };
