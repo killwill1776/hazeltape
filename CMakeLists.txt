@@ -13,14 +13,20 @@ if(APPLE)
     endif()
 endif()
 
-include(FetchContent)
-FetchContent_Declare(
-    JUCE
-    GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
-    GIT_TAG        8.0.9
-    GIT_SHALLOW    TRUE
-)
-FetchContent_MakeAvailable(JUCE)
+# Local builds reuse the PHANTOMWAVS JUCE copy (../DrumGirth/JUCE); CI downloads JUCE.
+set(HZ_JUCE_DIR "" CACHE PATH "Local JUCE checkout (empty = download)")
+if(HZ_JUCE_DIR AND EXISTS "${HZ_JUCE_DIR}/CMakeLists.txt")
+    add_subdirectory("${HZ_JUCE_DIR}" "${CMAKE_BINARY_DIR}/JUCE")
+else()
+    include(FetchContent)
+    FetchContent_Declare(
+        JUCE
+        GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+        GIT_TAG        8.0.9
+        GIT_SHALLOW    TRUE
+    )
+    FetchContent_MakeAvailable(JUCE)
+endif()
 
 set(HZ_FORMATS VST3 Standalone)
 if(APPLE)
