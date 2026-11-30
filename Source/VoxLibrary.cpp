@@ -123,6 +123,29 @@ namespace
     }
 }
 
+namespace
+{
+    bool looksMelodicPack (const juce::String& n)
+    {
+        return hasAny (n, { "melod", "keys", "piano", "rhodes", "guitar", "synth", "chord", "strings", "orchestr", "lofi", "lo-fi",
+                            "loop kit", "sample pack", "samples", "bells", "harp", "flute", "sax", "brass", "music box", "pluck" })
+            && ! hasAny (n, { "drum", "808", "kick", "snare", "hihat", "hi-hat", "perc", "bass" });
+    }
+
+    // the outermost folder (below the root) that names a vocal or melodic pack, or an invalid File
+    juce::File packDir (const juce::File& f, const juce::File& root)
+    {
+        juce::File best;
+        for (auto d = f.getParentDirectory(); d != root && d.getParentDirectory() != d; d = d.getParentDirectory())
+        {
+            const auto n = d.getFileName().toLowerCase();
+            // a pack folder names a whole pack ("Cymatics - Fuego Trap Melody Loops"), not a sub-folder like "Loops"
+            if (looksMelodicPack (n) || (looksVocal (n) && (catOf (n) < 0 || n.contains (" - ")))) best = d;
+        }
+        return best;
+    }
+}
+
 bool classifyAny (const juce::File& f, const juce::File& root, VoxCat& out)
 {
     const auto fileName = f.getFileNameWithoutExtension().toLowerCase();
@@ -139,11 +162,19 @@ bool classifyAny (const juce::File& f, const juce::File& root, VoxCat& out)
         return true;
     }
     if (auto cc = candyCat (near); cc >= 0) { out = (VoxCat) cc; return true; }
+    // inside a melodic pack: everything in it is in, even with plain file names
+    const auto pd = packDir (f, root);
+    if (pd.exists() && looksMelodicPack (pd.getFileName().toLowerCase()))
+    {
+        out = hasAny (near, { "loop", "bpm" }) || f.getSize() > 1500000 ? VoxCat::MelodicLoop : VoxCat::MelodicShot;
+        return true;
+    }
     return false;
 }
 
 juce::String packFor (const juce::File& f, const juce::File& root)
 {
+    if (auto pd = packDir (f, root); pd != juce::File()) return pd.getFileName();
     // the outermost folder (below the scan root) that is itself a vocal pack, else the grandparent folder
     juce::String best;
     for (auto d = f.getParentDirectory(); d != root && d.getParentDirectory() != d; d = d.getParentDirectory())

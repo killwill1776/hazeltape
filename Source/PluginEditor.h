@@ -89,6 +89,10 @@ namespace hz
         juce::ListBox catList { "cats", &catModel }, list { "vox", this };
         juce::TextEditor search;
         juce::TextButton rescanBtn { "RESCAN" }, fileBtn { "FILE..." }, closeBtn { "X" };
+        juce::TextButton byType { "BY TYPE" }, byPack { "BY PACK" };
+        bool packView = false;
+        juce::StringArray packNames;
+        void setPackView (bool);
         juce::Label status;
     };
 

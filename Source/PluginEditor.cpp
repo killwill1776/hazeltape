@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include <map>
 
 using namespace hz;
 namespace col = hz::skin::col;
@@ -1558,6 +1559,15 @@ VoxBrowser::VoxBrowser()
     fileBtn.onClick = [this] { if (onFile) onFile(); };
     closeBtn.onClick = [this] { if (onClose) onClose(); };
     fileBtn.setTooltip ("Pick any file or folder with the Finder");
+    for (auto* b : { &byType, &byPack })
+    {
+        b->setClickingTogglesState (false);
+        skin::setAccent (*b, col::pink);
+        addAndMakeVisible (*b);
+    }
+    byType.onClick = [this] { setPackView (false); };
+    byPack.onClick = [this] { setPackView (true); };
+    byType.setToggleState (true, juce::dontSendNotification);
     skin::setAccent (previewOnClick, col::cyan);
     previewOnClick.setToggleState (true, juce::dontSendNotification);
     addAndMakeVisible (previewOnClick);
@@ -1576,6 +1586,14 @@ void VoxBrowser::timerCallback()
     status.setText (lib->status(), juce::dontSendNotification);
 }
 
+void VoxBrowser::setPackView (bool p)
+{
+    packView = p;
+    byType.setToggleState (! p, juce::dontSendNotification);
+    byPack.setToggleState (p, juce::dontSendNotification);
+    reload();
+}
+
 void VoxBrowser::reload()
 {
     libVer = lib->version();
@@ -1585,6 +1603,22 @@ void VoxBrowser::reload()
     const int prevRow = catList.getSelectedRow();
     const auto prevName = prevRow >= 0 && prevRow < cats.size() ? cats[prevRow].name : juce::String ("All Vox");
     cats.clearQuick();
+    if (packView)
+    {
+        std::map<juce::String, int> packs;
+        for (auto& it : items) ++packs[it.pack];
+        packNames.clearQuick();
+        cats.add ({ -1, "Everything", items.size() });
+        packNames.add ({});
+        int idx = 0;
+        for (auto& [name, n] : packs) { cats.add ({ 1000 + idx++, name, n }); packNames.add (name); }
+        catList.updateContent();
+        silent = true;
+        catList.selectRow (0, false, true);
+        silent = false;
+        refilter();
+        return;
+    }
     int nVox = 0;
     for (int c = 0; c < kFirstCandyCat; ++c) nVox += counts[c];
     cats.add ({ -1, "Everything", items.size() });
@@ -1614,7 +1648,8 @@ void VoxBrowser::refilter()
     for (int i = 0; i < items.size(); ++i)
     {
         const auto& it = items.getReference (i);
-        if (cat >= 0 && (int) it.cat != cat) continue;
+        if (cat >= 1000) { if (it.pack != packNames[cat - 1000 + 1]) continue; }
+        else if (cat >= 0 && (int) it.cat != cat) continue;
         if (cat == -2 && ! isVocalCat (it.cat)) continue;
         if (cat == -3 && isVocalCat (it.cat)) continue;
         bool all = true;
@@ -1654,6 +1689,16 @@ void VoxBrowser::CatModel::paintListBoxItem (int row, juce::Graphics& g, int w, 
         g.drawRoundedRectangle (r, 4.0f, 1.4f);
     }
     const bool group = c.cat < 0;
+    if (c.cat >= 1000)
+    {
+        g.setColour (col::cream);
+        g.setFont (Fonts::label (13.5f));
+        g.drawFittedText (c.name, juce::Rectangle<int> (10, 0, w - 56, h), juce::Justification::centredLeft, 1, 0.7f);
+        g.setColour (selected ? col::cream : col::dim);
+        g.setFont (Fonts::mono (12.0f));
+        g.drawText (juce::String (c.count), w - 52, 0, 46, h, juce::Justification::centredRight);
+        return;
+    }
     g.setColour (group ? (c.cat == -3 ? col::cyan : (c.cat == -2 ? col::pink : col::amber)) : col::cream);
     g.setFont (Fonts::labelBold (group ? 15.5f : 14.0f));
     g.drawFittedText (c.name.toUpperCase(), juce::Rectangle<int> (group ? 10 : 22, 0, w - (group ? 56 : 68), h), juce::Justification::centredLeft, 1, 0.75f);
@@ -1724,7 +1769,12 @@ void VoxBrowser::resized()
     previewOnClick.setBounds (foot.removeFromLeft (200));
     status.setBounds (foot);
     r.removeFromBottom (6);
-    catList.setBounds (r.removeFromLeft (220).reduced (3));
+    auto left = r.removeFromLeft (220);
+    auto tabs = left.removeFromTop (28);
+    byType.setBounds (tabs.removeFromLeft (tabs.getWidth() / 2).reduced (2, 0));
+    byPack.setBounds (tabs.reduced (2, 0));
+    left.removeFromTop (6);
+    catList.setBounds (left.reduced (3));
     r.removeFromLeft (10);
     list.setBounds (r.reduced (3));
 }

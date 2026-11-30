@@ -776,6 +776,13 @@ int main()
             CHECK (hz::classifyAny (vox808, root, vc) && hz::isVocalCat (vc), "LIBRARY keeps a file named vocal even in an 808 folder");
             auto oneshot = juce::File ("/Users/x/Splice packs/Cymatics - MIRAGE - Vocal Collection/One Shots/Cymatics - Anthem Vocal One Shot 6 - C.wav");
             CHECK (hz::classifyAny (oneshot, root, vc) && vc == hz::VoxCat::OneShot, "LIBRARY still sorts vocal one shots");
+            auto mel = juce::File ("/Users/x/X8/Cymatics - Fuego Trap Melody Loops/Fuego 7 - 140.wav");
+            CHECK (hz::classifyAny (mel, root, vc) && vc == hz::VoxCat::MelodicLoop, "LIBRARY takes everything in a melody pack");
+            CHECK (hz::packFor (mel, root) == "Cymatics - Fuego Trap Melody Loops", "LIBRARY names the melody pack");
+            auto guit = juce::File ("/Users/x/X8/Cymatics - Heartbreak - Hip Hop Guitars/Heartbreak 12 - A min.wav");
+            CHECK (hz::classifyAny (guit, root, vc), "LIBRARY takes a guitar pack");
+            auto drm = juce::File ("/Users/x/X8/Cymatics - Syndicate Drum Loops/Loop 3.wav");
+            CHECK (! hz::classifyAny (drm, root, vc), "LIBRARY skips drum-loop packs");
         }
     }
     std::printf ("\n%s (%d failures)\n", failures == 0 ? "ALL PASSED" : "FAILURES", failures);
