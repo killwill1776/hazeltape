@@ -51,6 +51,12 @@ namespace hz
         float grainSpread  = 0.5f;   // 0..1 random stereo placement
         bool  grainFreeze  = false;  // stop the playhead where it is
 
+        // Mono / legato / glide (Sampler and Grain modes)
+        bool  mono    = false;
+        bool  legato  = true;
+        float glideMs = 80.0f;
+        float slideFrom = -1.0f;   // set by the engine: the pitch a fresh mono note glides in from (-1 = none)
+
         // Tempo warp
         Warp   warp      = Warp::off;
         double hostBpm   = 120.0;
@@ -105,6 +111,10 @@ namespace hz
 
         // For the UI (read on the audio thread by the engine, published as atomics).
         double getPlayPositionSamples() const noexcept { return voiceMode == Mode::grain ? playhead : position; }
+        // Mono legato: bend this voice to another key without retriggering it.
+        void glideToNote (int midiNote) noexcept;
+        void advanceGlide (int numSamples) noexcept;
+        float currentPitch() const noexcept { return (float) note + glideCur; }
 
     private:
         void updateIncrement (const SampleSound&);
@@ -155,6 +165,7 @@ namespace hz
         float  gain      = 1.0f;
         int    note      = 60;
         float  bendSemis = 0.0f;
+        float  glideCur = 0.0f, glideTarget = 0.0f;   // semitones relative to `note`
         bool   playingReverse = false;
         int    fadeRemaining  = -1;
     };
@@ -189,8 +200,14 @@ namespace hz
         int indexOfSound (int keyNote) const;
         juce::String readFile (const juce::File&, juce::AudioBuffer<float>&, double& rate);
 
+        void renderMono (juce::AudioBuffer<float>& out, juce::MidiBuffer& midi);
+        SampleVoice* voicePlaying (int midiNote);
         juce::Synthesiser synth;
         SamplerParams params;
+        juce::Array<int> held;       // mono: keys held, oldest first
+        int   voiceNote = -1;        // mono: the note number the synth thinks is playing
+        float lastPitch = -1.0f;     // mono: last sounding pitch, for glides between notes
+        juce::MidiBuffer monoMidi;
         std::atomic<int> mode { 0 };
         std::atomic<bool> panicRequested { false };
         juce::AudioFormatManager formats;

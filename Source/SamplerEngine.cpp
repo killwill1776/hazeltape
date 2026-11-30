@@ -124,7 +124,7 @@ void SampleVoice::updateIncrement (const SampleSound& s)
     // Sampler mode is chromatic; Slice and Multi play each key at the sound's own pitch.
     const bool chromatic = voiceMode == Mode::sampler || voiceMode == Mode::grain;
     const double keySemis = chromatic ? (double) (note - params.rootNote) : 0.0;
-    const double semis = keySemis + params.tuneSemis + bendSemis;
+    const double semis = keySemis + params.tuneSemis + bendSemis + (chromatic ? glideCur : 0.0f);
     const double rateConv = s.getSourceRate() / getSampleRate();
     increment = std::pow (2.0, semis / 12.0) * rateConv;
     pitchInc = increment;
@@ -169,6 +169,9 @@ void SampleVoice::startNote (int midiNote, float velocity, juce::SynthesiserSoun
     if (s == nullptr || s->getBuffer().getNumSamples() < 2) { clearCurrentNote(); return; }
 
     note = midiNote;
+    glideCur = glideTarget = 0.0f;
+    if (params.mono && params.slideFrom >= 0.0f && params.glideMs > 0.5f)
+        glideCur = params.slideFrom - (float) midiNote;   // glide in from the previous note
     pitchWheelMoved (pitchWheel);
     playingReverse = params.reverse;
     voiceMode = s->getKeyNote() >= 0 ? Mode::multi : params.mode;
@@ -229,6 +232,21 @@ void SampleVoice::startNote (int midiNote, float velocity, juce::SynthesiserSoun
     env.reset();
     env.noteOn();
     updateIncrement (*s);
+}
+
+void SampleVoice::glideToNote (int midiNote) noexcept
+{
+    glideTarget = (float) (midiNote - note);
+    if (params.glideMs <= 0.5f) glideCur = glideTarget;
+}
+
+void SampleVoice::advanceGlide (int numSamples) noexcept
+{
+    if (glideCur == glideTarget) return;
+    // constant-time portamento: any interval takes glideMs
+    const float step = 12.0f * (float) numSamples / juce::jmax (1.0f, params.glideMs * 0.001f * (float) getSampleRate());
+    const float d = glideTarget - glideCur;
+    glideCur = std::abs (d) <= step ? glideTarget : glideCur + (d > 0.0f ? step : -step);
 }
 
 void SampleVoice::stopNote (float, bool allowTailOff)
@@ -446,7 +464,14 @@ void SamplerEngine::render (juce::AudioBuffer<float>& out, juce::MidiBuffer& mid
     if (panicRequested.exchange (false))
         synth.allNotesOff (0, false);
 
-    synth.renderNextBlock (out, midi, 0, out.getNumSamples());
+    const bool monoMode = params.mono && (params.mode == Mode::sampler || params.mode == Mode::grain);
+    if (monoMode) renderMono (out, midi);
+    else
+    {
+        if (! held.isEmpty() || voiceNote >= 0) { held.clearQuick(); voiceNote = -1; }
+        params.slideFrom = -1.0f;
+        synth.renderNextBlock (out, midi, 0, out.getNumSamples());
+    }
 
     int active = 0;
     double pos = -1.0;
@@ -461,6 +486,80 @@ void SamplerEngine::render (juce::AudioBuffer<float>& out, juce::MidiBuffer& mid
             }
     activeVoices.store (active);
     playheadSeconds.store (pos);
+}
+
+SampleVoice* SamplerEngine::voicePlaying (int midiNote)
+{
+    for (int i = 0; i < synth.getNumVoices(); ++i)
+        if (auto* v = dynamic_cast<SampleVoice*> (synth.getVoice (i)))
+            if (v->isVoiceActive() && v->getCurrentlyPlayingNote() == midiNote && v->isKeyDown())
+                return v;
+    return nullptr;
+}
+
+// Mono: one note at a time, last key wins. Legato: a new key while one is held bends the playing
+// voice (no retrigger); letting go returns to the key still held. Rendered in 32-sample slices so
+// glides are smooth.
+void SamplerEngine::renderMono (juce::AudioBuffer<float>& out, juce::MidiBuffer& midi)
+{
+    const int n = out.getNumSamples();
+    constexpr int slice = 32;
+    for (int pos = 0; pos < n; pos += slice)
+    {
+        const int len = juce::jmin (slice, n - pos);
+        monoMidi.clear();
+        for (const auto m : midi)
+        {
+            if (m.samplePosition < pos || m.samplePosition >= pos + len) continue;
+            const auto msg = m.getMessage();
+            if (msg.isNoteOn())
+            {
+                const int k = msg.getNoteNumber();
+                const bool anyHeld = ! held.isEmpty();
+                held.removeFirstMatchingValue (k);
+                held.add (k);
+                if (anyHeld && params.legato && voiceNote >= 0)
+                    if (auto* v = voicePlaying (voiceNote)) { v->glideToNote (k); lastPitch = (float) k; continue; }
+                if (voiceNote >= 0) monoMidi.addEvent (juce::MidiMessage::noteOff (msg.getChannel(), voiceNote), m.samplePosition);
+                params.slideFrom = anyHeld && lastPitch >= 0.0f ? lastPitch : -1.0f;
+                voiceNote = k;
+                lastPitch = (float) k;
+                monoMidi.addEvent (msg, m.samplePosition);
+            }
+            else if (msg.isNoteOff())
+            {
+                const int k = msg.getNoteNumber();
+                const bool wasTop = ! held.isEmpty() && held.getLast() == k;
+                held.removeFirstMatchingValue (k);
+                if (! wasTop) continue;                                  // a key underneath let go: nothing changes
+                if (held.isEmpty())
+                {
+                    if (voiceNote >= 0) monoMidi.addEvent (juce::MidiMessage::noteOff (msg.getChannel(), voiceNote), m.samplePosition);
+                    voiceNote = -1;
+                    continue;
+                }
+                const int back = held.getLast();                         // return to the key still held
+                if (params.legato && voiceNote >= 0)
+                    if (auto* v = voicePlaying (voiceNote)) { v->glideToNote (back); lastPitch = (float) back; continue; }
+                if (voiceNote >= 0) monoMidi.addEvent (juce::MidiMessage::noteOff (msg.getChannel(), voiceNote), m.samplePosition);
+                params.slideFrom = lastPitch;
+                voiceNote = back;
+                lastPitch = (float) back;
+                monoMidi.addEvent (juce::MidiMessage::noteOn (msg.getChannel(), back, (juce::uint8) 100), m.samplePosition);
+            }
+            else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+            {
+                held.clearQuick();
+                voiceNote = -1;
+                monoMidi.addEvent (msg, m.samplePosition);
+            }
+            else monoMidi.addEvent (msg, m.samplePosition);
+        }
+        synth.renderNextBlock (out, monoMidi, pos, len);
+        for (int i = 0; i < synth.getNumVoices(); ++i)
+            if (auto* v = dynamic_cast<SampleVoice*> (synth.getVoice (i)))
+                if (v->isVoiceActive()) v->advanceGlide (len);
+    }
 }
 
 int SamplerEngine::indexOfSound (int keyNote) const

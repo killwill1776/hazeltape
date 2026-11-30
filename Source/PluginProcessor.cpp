@@ -69,6 +69,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout HazeltapeProcessor::createLa
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "output", 1 }, "Output",
                                                   NRange (-60.0f, 6.0f, 0.1f), 0.0f,
         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (v, 1) + " dB"; })));
+    l.add (std::make_unique<AudioParameterBool>  (ParameterID { "mono", 1 }, "Mono", false));
+    l.add (std::make_unique<AudioParameterBool>  (ParameterID { "legato", 1 }, "Legato", true));
+    NRange glideR (0.0f, 2000.0f, 1.0f); glideR.setSkewForCentre (150.0f);
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "glide", 1 }, "Glide", glideR, 80.0f,
+        AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return v < 0.5f ? String ("Off") : String (roundToInt (v)) + " ms"; })));
     l.add (std::make_unique<AudioParameterChoice> (ParameterID { "mode", 1 }, "Mode",
                                                    StringArray { "Sampler", "Slice", "Multi", "Grain" }, 0));
     l.add (std::make_unique<AudioParameterInt>    (ParameterID { "slices", 1 }, "Slices", 2, hz::maxSlices, 24));
@@ -220,6 +225,9 @@ hz::SamplerParams HazeltapeProcessor::readParams() const
     s.srcBpmAuto = raw.bpmAuto->load() > 0.5f;
     s.srcBpm = raw.srcBpm->load();
     s.hostBpm = hostBpm.load();
+    s.mono = apvts.getRawParameterValue ("mono")->load() > 0.5f;
+    s.legato = apvts.getRawParameterValue ("legato")->load() > 0.5f;
+    s.glideMs = apvts.getRawParameterValue ("glide")->load();
     return s;
 }
 

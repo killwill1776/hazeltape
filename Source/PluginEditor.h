@@ -260,6 +260,11 @@ private:
     juce::Rectangle<int> inMeterArea, captureInfoArea;
     // PERFORM
     std::unique_ptr<hz::XYPad> xy;
+    // SOUND page: mono / legato / glide
+    juce::ToggleButton monoToggle { "MONO" }, legatoToggle { "LEGATO" };
+    std::unique_ptr<ButtonAttach> monoAttach, legatoAttach;
+    juce::Slider glideBar;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> glideAttach;
     std::unique_ptr<juce::ParameterAttachment> repeatAttach;
     juce::Rectangle<int> performInfoArea;
     juce::Rectangle<int> grMeterArea;

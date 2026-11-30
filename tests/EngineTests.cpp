@@ -785,6 +785,55 @@ int main()
             CHECK (! hz::classifyAny (drm, root, vc), "LIBRARY skips drum-loop packs");
         }
     }
+
+    // ---------- MONO / LEGATO / GLIDE ----------
+    {
+        auto run = [&] (hz::SamplerEngine& eng, std::vector<std::pair<int, juce::MidiMessage>> ev, int samples)
+        {
+            juce::AudioBuffer<float> out (2, samples); out.clear();
+            int maxVoices = 0;
+            for (int pos = 0; pos < samples; pos += 256)
+            {
+                const int n = juce::jmin (256, samples - pos);
+                juce::AudioBuffer<float> chunk (2, n); chunk.clear();
+                juce::MidiBuffer midi;
+                for (auto& [t, m] : ev) if (t >= pos && t < pos + n) midi.addEvent (m, t - pos);
+                eng.render (chunk, midi);
+                maxVoices = std::max (maxVoices, eng.activeVoices.load());
+                for (int ch = 0; ch < 2; ++ch) out.copyFrom (ch, pos, chunk, ch, 0, n);
+            }
+            return std::make_pair (out, maxVoices);
+        };
+        auto mp = p; mp.mono = true; mp.legato = true; mp.glideMs = 50.0f; mp.sustain = 1.0f; mp.loop = true;
+        {
+            hz::SamplerEngine eng; eng.prepare (hostRate, 256);
+            eng.loadBuffer (makeTone (2.0), srcRate, "tone"); eng.setParams (mp);
+            auto [out, mv] = run (eng, { { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) },
+                                         { 24000, juce::MidiMessage::noteOn (1, 72, (juce::uint8) 100) } }, 72000);
+            const double a = estimateHz (out, 4000, 20000), b = estimateHz (out, 36000, 70000);
+            std::printf ("      mono legato: %.1f Hz -> %.1f Hz, max voices %d\n", a, b, mv);
+            CHECK (mv == 1, "MONO legato: the second key bends the same voice (one voice)");
+            CHECK (std::abs (b - 882.0) < 12.0, "MONO legato: glides to the new key's pitch");
+        }
+        {
+            hz::SamplerEngine eng; eng.prepare (hostRate, 256);
+            eng.loadBuffer (makeTone (2.0), srcRate, "tone"); eng.setParams (mp);
+            auto [out, mv] = run (eng, { { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) },
+                                         { 12000, juce::MidiMessage::noteOn (1, 72, (juce::uint8) 100) },
+                                         { 36000, juce::MidiMessage::noteOff (1, 72) } }, 72000);
+            const double back = estimateHz (out, 52000, 70000);
+            std::printf ("      mono release top key: back to %.1f Hz\n", back);
+            CHECK (std::abs (back - 441.0) < 8.0, "MONO: letting go of the top key returns to the key still held");
+        }
+        {
+            auto pp = mp; pp.mono = false;
+            hz::SamplerEngine eng; eng.prepare (hostRate, 256);
+            eng.loadBuffer (makeTone (2.0), srcRate, "tone"); eng.setParams (pp);
+            auto [out, mv] = run (eng, { { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) },
+                                         { 12000, juce::MidiMessage::noteOn (1, 72, (juce::uint8) 100) } }, 30000);
+            CHECK (mv == 2, "POLY (mono off) still plays chords");
+        }
+    }
     std::printf ("\n%s (%d failures)\n", failures == 0 ? "ALL PASSED" : "FAILURES", failures);
     return failures == 0 ? 0 : 1;
 }

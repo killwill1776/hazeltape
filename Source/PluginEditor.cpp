@@ -584,6 +584,13 @@ Faceplate::Faceplate (HazeltapeProcessor& p)
     wSyncAttach = std::make_unique<ButtonAttach> (p.apvts, "wsync", wSync);
     pSyncAttach = std::make_unique<ButtonAttach> (p.apvts, "psync", pSync);
     wTimeAttach = setupBar (wTime, "wtime", col::cyan);
+    glideAttach = setupBar (glideBar, "glide", col::orange);
+    glideBar.setTooltip ("GLIDE: how long a mono slide takes between notes");
+    for (auto* t : { &monoToggle, &legatoToggle }) { skin::setAccent (*t, col::orange); addAndMakeVisible (*t); }
+    monoToggle.setTooltip ("MONO: one note at a time (Sampler and Grain modes)");
+    legatoToggle.setTooltip ("LEGATO: overlapping notes slide instead of retriggering");
+    monoAttach = std::make_unique<ButtonAttach> (p.apvts, "mono", monoToggle);
+    legatoAttach = std::make_unique<ButtonAttach> (p.apvts, "legato", legatoToggle);
     pRateAttach = setupBar (pRate, "prate", col::pink);
     setupSmallLabel (pRateLabel, "JUMP EVERY", col::pink);
 
@@ -1083,6 +1090,12 @@ void Faceplate::paint (juce::Graphics& g)
             g.setFont (Fonts::label (13.0f));
             g.setColour (col::cream.withAlpha (0.5f));
         }
+        if (page == Page::sound && glideBar.isVisible())
+        {
+            g.setFont (Fonts::labelBold (13.0f));
+            g.setColour (col::orange);
+            g.drawText ("GLIDE", glideBar.getBounds().withX (glideBar.getX() - 56).withWidth (52).toFloat(), juce::Justification::centredLeft);
+        }
         if (page == Page::mod)
         {
             for (int n = 0; n < 2; ++n)
@@ -1277,7 +1290,7 @@ void Faceplate::layoutPanel()
                      &l1Rate, &l1Depth, &l2Rate, &l2Depth })
     { k->slider.setVisible (false); k->label.setVisible (false); }
     for (juce::Component* c : std::initializer_list<juce::Component*> { &tStopBtn, &tStopBtn2, &fType, &fTypeLabel,
-                                &l1Shape, &l1Target, &l2Shape, &l2Target, &recBtn, &grabBtns[0], &grabBtns[1], &grabBtns[2], &grabBtns[3], xy.get() })
+                                &l1Shape, &l1Target, &l2Shape, &l2Target, &monoToggle, &legatoToggle, &glideBar, &recBtn, &grabBtns[0], &grabBtns[1], &grabBtns[2], &grabBtns[3], xy.get() })
         c->setVisible (false);
     lfoArea[0] = lfoArea[1] = inMeterArea = captureInfoArea = performInfoArea = {};
     grMeterArea = {};
@@ -1336,6 +1349,16 @@ void Faceplate::layoutPanel()
             for (juce::Component* c : std::initializer_list<juce::Component*> { &warpLabel, &warpBox, &bpmHalf, &bpmDouble, &bpmLabel, &bpmAuto })
                 c->setVisible (true);
             bpmSlider.setVisible (processor.apvts.getRawParameterValue ("bpmauto")->load() < 0.5f);
+        }
+        if (m == (int) Mode::sampler || m == (int) Mode::grain)
+        {
+            auto rows = area.withTrimmedTop (m == (int) Mode::grain ? 200 : 258);
+            auto row = rows.removeFromTop (24);
+            monoToggle.setBounds (row.removeFromLeft (row.getWidth() / 2));
+            legatoToggle.setBounds (row);
+            glideBar.setBounds (rows.removeFromTop (20).withTrimmedLeft (58).reduced (2, 0));
+            for (juce::Component* c : std::initializer_list<juce::Component*> { &monoToggle, &legatoToggle, &glideBar })
+                c->setVisible (true);
         }
     }
     else if (page == Page::tape)
