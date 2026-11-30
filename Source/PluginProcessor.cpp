@@ -28,7 +28,12 @@ HazeltapeProcessor::HazeltapeProcessor()
             p ("attack"), p ("decay"), p ("sustain"), p ("release"), p ("velsens"), p ("output"),
             p ("mode"), p ("slices"), p ("chop"),
             p ("gpos"), p ("gscan"), p ("gsize"), p ("gdensity"), p ("gspray"), p ("gpitch"),
-            p ("greverse"), p ("gspread"), p ("gfreeze") };
+            p ("greverse"), p ("gspread"), p ("gfreeze"),
+            p ("warp"), p ("bpmauto"), p ("srcbpm"),
+            p ("wshift"), p ("wblend"), p ("woct"), p ("wwidth"), p ("wtone"), p ("wwobble"), p ("wreverse"),
+            p ("wdelay"), p ("wdiv"), p ("wfeed"),
+            p ("p1"), p ("p2"), p ("pdelay"), p ("pfeed"), p ("pmix"), p ("prandom"), p ("preverse"),
+            p ("smash"), p ("sdrive"), p ("srelease") };
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout HazeltapeProcessor::createLayout()
@@ -82,6 +87,50 @@ juce::AudioProcessorValueTreeState::ParameterLayout HazeltapeProcessor::createLa
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "greverse", 1 }, "Grain Reverse", NRange (0.0f, 1.0f), 0.0f, pct));
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "gspread", 1 },  "Grain Spread", NRange (0.0f, 1.0f), 0.5f, pct));
     l.add (std::make_unique<AudioParameterBool>  (ParameterID { "gfreeze", 1 },  "Grain Freeze", false));
+
+    // Tempo warp
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "warp", 1 }, "Warp",
+                                                   StringArray { "Off", "Repitch", "Stretch", "Beats" }, 0));
+    l.add (std::make_unique<AudioParameterBool>  (ParameterID { "bpmauto", 1 }, "Loop BPM Auto", true));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "srcbpm", 1 }, "Loop BPM", NRange (40.0f, 240.0f, 0.01f), 120.0f,
+        AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (v, 2) + " bpm"; })));
+
+    auto semis = AudioParameterFloatAttributes().withStringFromValueFunction (
+        [] (float v, int) { return (v > 0.0f ? "+" : "") + String (roundToInt (v)) + " st"; });
+    auto bip = AudioParameterFloatAttributes().withStringFromValueFunction (
+        [] (float v, int) { return std::abs (v) < 0.005f ? String ("Clean")
+                                   : (v < 0.0f ? "Under " : "Phone ") + String (roundToInt (std::abs (v) * 100.0f)); });
+
+    // WARP
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "wshift", 1 }, "Warp Shift", NRange (-24.0f, 24.0f, 1.0f), 0.0f, semis));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "wblend", 1 }, "Warp Blend", NRange (0.0f, 1.0f), 0.0f, pct));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "woct", 1 }, "Warp Octave",
+                                                   StringArray { "Off", "-2 Oct", "-1 Oct", "+1 Oct", "+2 Oct" }, 0));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "wwidth", 1 }, "Warp Width", NRange (0.0f, 1.0f), 0.0f, pct));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "wtone", 1 }, "Warp Tone", NRange (-1.0f, 1.0f), 0.0f, bip));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "wwobble", 1 }, "Warp Wobble", NRange (0.0f, 1.0f), 0.0f, pct));
+    l.add (std::make_unique<AudioParameterBool>  (ParameterID { "wreverse", 1 }, "Warp Reverse", false));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "wdelay", 1 }, "Warp Echo", NRange (0.0f, 1.0f), 0.0f, pct));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "wdiv", 1 }, "Warp Echo Time",
+                                                   StringArray { "1/2", "1/4", "1/8D", "1/8", "1/8T", "1/16" }, 1));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "wfeed", 1 }, "Warp Echo Feedback", NRange (0.0f, 0.9f), 0.35f, pct));
+
+    // PITCH
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "p1", 1 }, "Pitch Head 1", NRange (-24.0f, 24.0f, 1.0f), 12.0f, semis));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "p2", 1 }, "Pitch Head 2", NRange (-24.0f, 24.0f, 1.0f), -12.0f, semis));
+    NRange pdel (0.0f, 1000.0f); pdel.setSkewForCentre (150.0f);
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "pdelay", 1 }, "Pitch Delay", pdel, 0.0f, ms));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "pfeed", 1 }, "Pitch Feedback", NRange (0.0f, 0.95f), 0.0f, pct));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "pmix", 1 }, "Pitch Mix", NRange (0.0f, 1.0f), 0.0f, pct));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "prandom", 1 }, "Pitch Random", NRange (0.0f, 1.0f), 0.0f, pct));
+    l.add (std::make_unique<AudioParameterBool>  (ParameterID { "preverse", 1 }, "Pitch Reverse", false));
+
+    // SMASH
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "smash", 1 }, "Smash", NRange (0.0f, 1.0f), 0.0f, pct));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "sdrive", 1 }, "Smash Drive", NRange (0.0f, 36.0f, 0.1f), 12.0f,
+        AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (v, 1) + " dB"; })));
+    NRange srel (10.0f, 1000.0f); srel.setSkewForCentre (120.0f);
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "srelease", 1 }, "Smash Release", srel, 120.0f, ms));
     return l;
 }
 
@@ -112,11 +161,66 @@ hz::SamplerParams HazeltapeProcessor::readParams() const
     s.grainReverse = raw.greverse->load();
     s.grainSpread = raw.gspread->load();
     s.grainFreeze = raw.gfreeze->load() > 0.5f;
+    s.warp = (hz::Warp) juce::jlimit (0, 3, (int) raw.warp->load());
+    s.srcBpmAuto = raw.bpmAuto->load() > 0.5f;
+    s.srcBpm = raw.srcBpm->load();
+    s.hostBpm = hostBpm.load();
     return s;
+}
+
+hz::FxParams HazeltapeProcessor::readFxParams() const
+{
+    hz::FxParams f;
+    f.wShift = raw.wshift->load();
+    f.wBlend = raw.wblend->load();
+    f.wOctave = (int) raw.woct->load();
+    f.wWidth = raw.wwidth->load();
+    f.wTone = raw.wtone->load();
+    f.wWobble = raw.wwobble->load();
+    f.wReverse = raw.wreverse->load() > 0.5f;
+    f.wDelay = raw.wdelay->load();
+    f.wDiv = (int) raw.wdiv->load();
+    f.wFeed = raw.wfeed->load();
+    f.pHead1 = raw.p1->load();
+    f.pHead2 = raw.p2->load();
+    f.pDelayMs = raw.pdelay->load();
+    f.pFeed = raw.pfeed->load();
+    f.pMix = raw.pmix->load();
+    f.pRandom = raw.prandom->load();
+    f.pReverse = raw.preverse->load() > 0.5f;
+    f.sMix = raw.smash->load();
+    f.sDrive = raw.sdrive->load();
+    f.sRelease = raw.srelease->load();
+    f.bpm = hostBpm.load();
+    return f;
+}
+
+const juce::StringArray& HazeltapeProcessor::warpParamIds()
+{
+    static const juce::StringArray ids { "wshift", "wblend", "woct", "wwidth", "wtone", "wwobble",
+                                         "wreverse", "wdelay", "wdiv", "wfeed" };
+    return ids;
+}
+
+void HazeltapeProcessor::selectWarpSlot (int slot)
+{
+    slot = juce::jlimit (0, 1, slot);
+    if (slot == warpSlot) return;
+    const auto& ids = warpParamIds();
+    auto& leaving = warpSnap[(size_t) warpSlot];
+    leaving.clear();
+    for (auto& id : ids) leaving.push_back (apvts.getParameter (id)->getValue());
+    auto& target = warpSnap[(size_t) slot];
+    if (target.size() != (size_t) ids.size()) target = leaving;   // fresh slot: start from a copy
+    for (int i = 0; i < ids.size(); ++i)
+        apvts.getParameter (ids[i])->setValueNotifyingHost (target[(size_t) i]);
+    warpSlot = slot;
+    sendChangeMessage();
 }
 
 void HazeltapeProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
+    fx.prepare (sampleRate, samplesPerBlock);
     engine.prepare (sampleRate, samplesPerBlock);
     loadMeasurer.reset (sampleRate, samplesPerBlock);
     outGain.reset (sampleRate, 0.02);
@@ -136,8 +240,14 @@ void HazeltapeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     buffer.clear();
 
     keyboardState.processNextMidiBuffer (midi, 0, buffer.getNumSamples(), true);   // on-screen keys
+    if (auto* ph = getPlayHead())
+        if (auto pos = ph->getPosition())
+            if (auto bpm = pos->getBpm())
+                if (*bpm > 1.0) hostBpm.store (*bpm);
     engine.setParams (readParams());
     engine.render (buffer, midi);
+    if (buffer.getNumChannels() > 1)
+        fx.process (buffer, readFxParams());
 
     outGain.setTargetValue (juce::Decibels::decibelsToGain (raw.output->load(), -60.0f));
     if (outGain.isSmoothing())
@@ -150,6 +260,21 @@ void HazeltapeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         peak = juce::jmax (peak, buffer.getMagnitude (ch, 0, buffer.getNumSamples()));
     const float prev = outputLevel.load();
     outputLevel.store (peak > prev ? peak : prev * 0.92f);
+}
+
+double HazeltapeProcessor::getSourceBpm() const
+{
+    if (raw.bpmAuto->load() < 0.5f) return raw.srcBpm->load();
+    auto snd = getSound();
+    if (snd == nullptr) return 120.0;
+    const int mode = (int) raw.mode->load();
+    double a = 0.0, b = 1.0;
+    if (mode == (int) hz::Mode::sampler)
+    {
+        a = raw.start->load(); b = raw.end->load();
+        if (b < a) std::swap (a, b);
+    }
+    return hz::guessBpm ((b - a) * snd->getBuffer().getNumSamples() / snd->getSourceRate());
 }
 
 juce::String HazeltapeProcessor::loadSample (const juce::File& file)
@@ -191,7 +316,18 @@ juce::AudioProcessorEditor* HazeltapeProcessor::createEditor()
 
 void HazeltapeProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
-    if (auto xml = apvts.copyState().createXml())
+    auto state = apvts.copyState();
+    juce::ValueTree ab ("WarpAB");
+    ab.setProperty ("slot", warpSlot, nullptr);
+    for (int s = 0; s < 2; ++s)
+    {
+        juce::StringArray v;
+        for (auto f : warpSnap[(size_t) s]) v.add (juce::String (f));
+        ab.setProperty ("s" + juce::String (s), v.joinIntoString (","), nullptr);
+    }
+    state.removeChild (state.getChildWithName ("WarpAB"), nullptr);
+    state.appendChild (ab, nullptr);
+    if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
 }
 
@@ -201,6 +337,17 @@ void HazeltapeProcessor::setStateInformation (const void* data, int sizeInBytes)
         if (xml->hasTagName (apvts.state.getType()))
         {
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
+
+            const auto ab = apvts.state.getChildWithName ("WarpAB");
+            warpSlot = juce::jlimit (0, 1, (int) ab.getProperty ("slot", 0));
+            for (int s = 0; s < 2; ++s)
+            {
+                warpSnap[(size_t) s].clear();
+                juce::StringArray v;
+                v.addTokens (ab.getProperty ("s" + juce::String (s)).toString(), ",", {});
+                if (v.size() == warpParamIds().size())
+                    for (auto& t : v) warpSnap[(size_t) s].push_back (t.getFloatValue());
+            }
 
             const juce::File f (apvts.state.getProperty ("samplePath").toString());
             if (f.existsAsFile())

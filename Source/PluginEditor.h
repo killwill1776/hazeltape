@@ -134,6 +134,35 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> slicesAttach;
     juce::ComboBox chopBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> chopAttach;
+    // SOUND page: tempo warp
+    juce::ComboBox warpBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> warpAttach;
+    juce::ToggleButton bpmAuto { "AUTO" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bpmAutoAttach;
+    juce::Slider bpmSlider;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> bpmAttach;
+    juce::TextButton bpmHalf { "/2" }, bpmDouble { "x2" };
+    juce::Label warpLabel, bpmLabel;
+
+    // FX page: WARP / PITCH / SMASH
+    using ComboAttach  = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
+    using ButtonAttach = juce::AudioProcessorValueTreeState::ButtonAttachment;
+    int fxTab = 0;
+    std::array<juce::TextButton, 3> fxTabs;
+    Knob wShift, wBlend, wWidth, wTone, wWobble, wEcho, wFeed;
+    juce::ComboBox wOct, wDiv;
+    juce::Label wOctLabel, wDivLabel;
+    std::unique_ptr<ComboAttach> wOctAttach, wDivAttach;
+    juce::ToggleButton wRev { "REVERSE" };
+    std::unique_ptr<ButtonAttach> wRevAttach;
+    juce::TextButton abA { "A" }, abB { "B" };
+    Knob p1, p2, pDelay, pFeed, pMix, pRand;
+    juce::ToggleButton pRev { "REVERSE" };
+    std::unique_ptr<ButtonAttach> pRevAttach;
+    Knob smMix, smDrive, smRel;
+    juce::Rectangle<int> grMeterArea;
+    void setFxTab (int);
+
     juce::TextButton pagePrev { "<" }, pageNext { ">" };
     std::array<juce::TextButton, 9> pageButtons;
     Page page = Page::sound;

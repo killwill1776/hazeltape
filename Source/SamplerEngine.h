@@ -15,6 +15,16 @@ namespace hz
 {
     enum class Mode { sampler = 0, slice = 1, multi = 2, grain = 3 };
 
+    // Tempo warp for loops (Sampler and Multi modes).
+    //   Repitch - speed follows tempo, pitch moves with it (tape style)
+    //   Stretch - WSOLA time-stretch: tempo changes, pitch stays
+    //   Beats   - transient segments retriggered on the new grid, each at its own speed
+    enum class Warp { off = 0, repitch = 1, stretch = 2, beats = 3 };
+
+    // Best guess at a loop's tempo from its length: a power-of-two number of beats
+    // that lands the tempo in 80..160 BPM.
+    double guessBpm (double seconds) noexcept;
+
     struct SamplerParams
     {
         Mode  mode    = Mode::sampler;
@@ -40,6 +50,12 @@ namespace hz
         float grainReverse = 0.0f;   // 0..1 chance a grain plays backwards
         float grainSpread  = 0.5f;   // 0..1 random stereo placement
         bool  grainFreeze  = false;  // stop the playhead where it is
+
+        // Tempo warp
+        Warp   warp      = Warp::off;
+        double hostBpm   = 120.0;
+        double srcBpm    = 120.0;
+        bool   srcBpmAuto = true;     // guess the loop's tempo from its length
     };
 
     static constexpr int maxSlices = 64;
@@ -105,6 +121,25 @@ namespace hz
             float phase = 0.0f, phaseInc = 0.0f;   // window position, 0..1
             float gainL = 0.0f, gainR = 0.0f;
         };
+        // Tempo warp
+        double sourceBpm (const SampleSound&, double lo, double hi) const;
+        void renderWarped (const SampleSound&, juce::AudioBuffer<float>&, int start, int num, double lo, double hi);
+        float readLooped (const float* d, int len, double pos, double lo, double hi) const noexcept;
+        void spawnStretchGrain (const SampleSound&, double lo, double hi);
+        struct Head { double pos = 0.0; int age = 0; int fade = 0; bool live = false; };
+        Warp   voiceWarp = Warp::off;
+        double pitchInc = 1.0, clockInc = 1.0;   // read step for pitch, clock step for tempo
+        // Stretch: two Hann grains at 50% overlap, WSOLA-aligned
+        std::array<Head, 2> sg;
+        int    sgLen = 2048, sgHop = 1024, sgCounter = 0, sgNext = 0;
+        // Beats: segment boundaries (source samples), the head playing now and one fading out
+        std::array<int, maxSlices + 1> seg {};
+        int    numSeg = 0, curSeg = -1;
+        bool   gridSegs = false;
+        double gridLen = 0.0;
+        Head   beatHead, beatTail;
+        double beatLo = 0.0, beatHi = 0.0;
+
         std::array<Grain, maxGrains> grains;   // grains[0..numActive) are live
         int numActive = 0;
         double playhead = 0.0;             // source samples

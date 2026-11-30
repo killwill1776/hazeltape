@@ -323,7 +323,7 @@ namespace
         "", "", "",
         "4-track tape, varispeed,\ntape styles and tape tricks.",
         "Ladder, SVF and diode filters\nwith drive and analog drift.",
-        "8-slot FX rack, SMASH parallel\ncomp, PITCH heads, WARP knobs.",
+        "",
         "4 LFOs, envelope follower\nand a mod matrix.",
         "Record your mic or track in,\nwith 30 s skip-back.",
         "Chop repeats, memo snapshots,\nXY pad and macros.",
@@ -331,6 +331,15 @@ namespace
     const juce::Colour pageColours[9] = { col::orange, col::violet, col::cyan, col::gold, col::pink,
                                           col::violet, col::pink, col::cyan, col::gold };
     const char* modeNames[4] = { "SAMPLER", "SLICE", "MULTI", "GRAIN" };
+    const char* fxTabNames[3] = { "WARP", "PITCH", "SMASH" };
+    const juce::Colour fxTabCols[3] = { col::violet, col::cyan, col::pink };
+    // Hero encoders on the FX page follow the open tab.
+    const char* fxHero[3][4]   = { { "wshift", "wblend", "wtone", "wwobble" },
+                                   { "p1", "p2", "pdelay", "pmix" },
+                                   { "smash", "sdrive", "srelease", nullptr } };
+    const char* fxHeroLbl[3][4] = { { "SHIFT", "BLEND", "TONE", "WOBBLE" },
+                                    { "HEAD 1", "HEAD 2", "DELAY", "MIX" },
+                                    { "SMASH", "DRIVE", "RELEASE", nullptr } };
     const juce::Colour modeCols[4] = { col::orange, col::pink, col::violet, col::cyan };
 
     juce::String formatTime (double secs)
@@ -455,6 +464,105 @@ Faceplate::Faceplate (HazeltapeProcessor& p)
     addAndMakeVisible (chopBox);
     chopAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, "chop", chopBox);
 
+    auto setupCombo = [this] (juce::ComboBox& box, const char* paramId, juce::Colour accent)
+    {
+        if (auto* c = dynamic_cast<juce::AudioParameterChoice*> (processor.apvts.getParameter (paramId)))
+            box.addItemList (c->choices, 1);
+        box.setColour (juce::ComboBox::textColourId, col::cream);
+        skin::setAccent (box, accent);
+        addAndMakeVisible (box);
+        return std::make_unique<ComboAttach> (processor.apvts, paramId, box);
+    };
+    auto setupSmallLabel = [this] (juce::Label& l, const juce::String& text, juce::Colour c)
+    {
+        l.setText (text, juce::dontSendNotification);
+        l.setFont (Fonts::labelBold (13.0f));
+        l.setColour (juce::Label::textColourId, c);
+        l.setJustificationType (juce::Justification::centredLeft);
+        addAndMakeVisible (l);
+    };
+
+    // SOUND page: tempo warp
+    warpAttach = setupCombo (warpBox, "warp", col::orange);
+    setupSmallLabel (warpLabel, "WARP", col::orange);
+    setupSmallLabel (bpmLabel, "LOOP BPM", col::gold);
+    skin::setAccent (bpmAuto, col::gold);
+    addAndMakeVisible (bpmAuto);
+    bpmAutoAttach = std::make_unique<ButtonAttach> (p.apvts, "bpmauto", bpmAuto);
+    bpmSlider.setSliderStyle (juce::Slider::LinearBar);
+    bpmSlider.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 60, 22);
+    bpmSlider.setColour (juce::Slider::textBoxTextColourId, col::cream);
+    bpmSlider.setColour (juce::Slider::trackColourId, col::gold.withAlpha (0.35f));
+    skin::setAccent (bpmSlider, col::gold);
+    addAndMakeVisible (bpmSlider);
+    bpmAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (p.apvts, "srcbpm", bpmSlider);
+    bpmSlider.textFromValueFunction = [] (double v) { return juce::String (v, 1); };
+    auto scaleBpm = [this] (double k)
+    {
+        const double now = processor.getSourceBpm();
+        processor.apvts.getParameter ("bpmauto")->setValueNotifyingHost (0.0f);
+        auto* bp = processor.apvts.getParameter ("srcbpm");
+        bp->setValueNotifyingHost (bp->convertTo0to1 ((float) juce::jlimit (40.0, 240.0, now * k)));
+    };
+    for (auto* b : { &bpmHalf, &bpmDouble }) { skin::setAccent (*b, col::gold); addAndMakeVisible (*b); }
+    bpmHalf.onClick   = [scaleBpm] { scaleBpm (0.5); };
+    bpmDouble.onClick = [scaleBpm] { scaleBpm (2.0); };
+
+    // FX page
+    for (int i = 0; i < 3; ++i)
+    {
+        auto& b = fxTabs[(size_t) i];
+        b.setButtonText (fxTabNames[i]);
+        skin::setAccent (b, fxTabCols[i]);
+        b.onClick = [this, i] { setFxTab (i); };
+        addAndMakeVisible (b);
+    }
+    setupKnob (wShift, "wshift", "SHIFT", col::violet);
+    setupKnob (wBlend, "wblend", "BLEND", col::pink);
+    setupKnob (wWidth, "wwidth", "WIDTH", col::cyan);
+    setupKnob (wTone, "wtone", "TONE", col::gold);
+    setupKnob (wWobble, "wwobble", "WOBBLE", col::orange);
+    setupKnob (wEcho, "wdelay", "ECHO", col::cyan);
+    setupKnob (wFeed, "wfeed", "REPEATS", col::violet);
+    wOctAttach = setupCombo (wOct, "woct", col::violet);
+    wDivAttach = setupCombo (wDiv, "wdiv", col::cyan);
+    setupSmallLabel (wOctLabel, "OCTAVE", col::violet);
+    setupSmallLabel (wDivLabel, "ECHO TIME", col::cyan);
+    skin::setAccent (wRev, col::pink);
+    addAndMakeVisible (wRev);
+    wRevAttach = std::make_unique<ButtonAttach> (p.apvts, "wreverse", wRev);
+    for (int i = 0; i < 2; ++i)
+    {
+        auto& b = i == 0 ? abA : abB;
+        skin::setAccent (b, i == 0 ? col::gold : col::pink);
+        b.setTooltip ("Snapshot " + juce::String (i == 0 ? "A" : "B") + ": flip between two WARP settings");
+        b.onClick = [this, i]
+        {
+            processor.selectWarpSlot (i);
+            abA.setToggleState (processor.getWarpSlot() == 0, juce::dontSendNotification);
+            abB.setToggleState (processor.getWarpSlot() == 1, juce::dontSendNotification);
+            showMessage (juce::String ("WARP snapshot ") + (i == 0 ? "A" : "B"));
+        };
+        addAndMakeVisible (b);
+    }
+    abA.setToggleState (processor.getWarpSlot() == 0, juce::dontSendNotification);
+    abB.setToggleState (processor.getWarpSlot() == 1, juce::dontSendNotification);
+    fxTabs[0].setToggleState (true, juce::dontSendNotification);
+
+    setupKnob (p1, "p1", "HEAD 1", col::cyan);
+    setupKnob (p2, "p2", "HEAD 2", col::pink);
+    setupKnob (pMix, "pmix", "MIX", col::gold);
+    setupKnob (pDelay, "pdelay", "DELAY", col::violet);
+    setupKnob (pFeed, "pfeed", "FEEDBACK", col::cyan);
+    setupKnob (pRand, "prandom", "RANDOM", col::pink);
+    skin::setAccent (pRev, col::cyan);
+    addAndMakeVisible (pRev);
+    pRevAttach = std::make_unique<ButtonAttach> (p.apvts, "preverse", pRev);
+
+    setupKnob (smMix, "smash", "SMASH", col::pink);
+    setupKnob (smDrive, "sdrive", "DRIVE", col::orange);
+    setupKnob (smRel, "srelease", "RELEASE", col::gold);
+
     for (auto* b : { &pagePrev, &pageNext })
     {
         skin::setAccent (*b, col::orange);
@@ -543,18 +651,29 @@ void Faceplate::setPage (Page p)
 {
     page = p;
     const auto& info = pageInfo[(int) p];
+    const bool fxPage = p == Page::fx;
     for (int i = 0; i < 4; ++i)
     {
         auto& k = hero[(size_t) i];
-        const bool has = info.hero[i] != nullptr;
-        attachKnob (k, has ? juce::String (info.hero[i]) : juce::String(), has ? juce::String (info.heroLabels[i]) : juce::String ("--"));
+        const char* id  = fxPage ? fxHero[fxTab][i]    : info.hero[i];
+        const char* lbl = fxPage ? fxHeroLbl[fxTab][i] : info.heroLabels[i];
+        const bool has = id != nullptr;
+        attachKnob (k, has ? juce::String (id) : juce::String(), has ? juce::String (lbl) : juce::String ("--"));
         k.slider.setEnabled (has);
         k.label.setAlpha (has ? 1.0f : 0.35f);
     }
     for (int i = 0; i < 9; ++i) pageButtons[(size_t) i].setToggleState (i == (int) p, juce::dontSendNotification);
+    for (int i = 0; i < 3; ++i) fxTabs[(size_t) i].setToggleState (i == fxTab, juce::dontSendNotification);
     lastMode = -1;   // re-apply per-mode enables to the new hero set
     updateModeView();
     repaint();
+}
+
+void Faceplate::setFxTab (int t)
+{
+    fxTab = juce::jlimit (0, 2, t);
+    for (int i = 0; i < 3; ++i) fxTabs[(size_t) i].setToggleState (i == fxTab, juce::dontSendNotification);
+    setPage (Page::fx);
 }
 
 void Faceplate::updateModeView()
@@ -605,6 +724,11 @@ void Faceplate::timerCallback()
     if (changed) wave.repaint();
     repaint (timeArea);
     repaint (statusArea);
+    if (page == Page::fx && fxTab == 2) repaint (grMeterArea);
+    repaint (screenArea.withHeight (34));
+    const bool manual = processor.apvts.getRawParameterValue ("bpmauto")->load() < 0.5f;
+    if (bpmAuto.isVisible() && bpmSlider.isVisible() != manual) bpmSlider.setVisible (manual);
+    if (page == Page::sound) repaint (panelArea);
 }
 
 //==============================================================================
@@ -688,6 +812,13 @@ void Faceplate::paint (juce::Graphics& g)
         }
         const int m = juce::jlimit (0, 3, (int) processor.apvts.getRawParameterValue ("mode")->load());
         if (m == (int) Mode::multi) { sampleName = "KEY MAP  C2-B3"; info = {}; }
+        const int w = (int) processor.apvts.getRawParameterValue ("warp")->load();
+        if (w > 0 && (m == (int) Mode::sampler || m == (int) Mode::multi))
+        {
+            static const char* wn[4] = { "", "REPITCH", "STRETCH", "BEATS" };
+            info = juce::String ("WARP ") + wn[w] + "  " + juce::String (processor.getSourceBpm(), 1)
+                 + " > " + juce::String (processor.getHostBpm(), 1) + " BPM";
+        }
         g.drawText ("SAMPLE:  " + sampleName, head, juce::Justification::centredLeft);
         g.setColour (col::amber.withAlpha (0.7f));
         g.drawText (info, head, juce::Justification::centredRight);
@@ -764,6 +895,32 @@ void Faceplate::paint (juce::Graphics& g)
         g.setFont (Fonts::labelBold (22.0f).withExtraKerningFactor (0.3f));
         g.drawText (pageName (page), pr.removeFromTop (42.0f).reduced (40.0f, 0.0f), juce::Justification::centred);
 
+        if (page == Page::sound && bpmAuto.isVisible() && ! bpmSlider.isVisible())
+        {
+            g.setFont (Fonts::mono (15.0f));
+            g.setColour (col::gold);
+            g.drawText (juce::String (processor.getSourceBpm(), 1), bpmSlider.getBounds().toFloat(), juce::Justification::centredLeft);
+        }
+        if (page == Page::fx && fxTab == 2 && ! grMeterArea.isEmpty())
+        {
+            auto m = grMeterArea.toFloat();
+            g.setFont (Fonts::labelBold (12.0f));
+            g.setColour (col::cream.withAlpha (0.6f));
+            g.drawText ("GAIN REDUCTION", m.removeFromTop (14.0f), juce::Justification::centredLeft);
+            auto bar = m.removeFromTop (14.0f);
+            g.setColour (juce::Colours::black.withAlpha (0.6f));
+            g.fillRoundedRectangle (bar, 3.0f);
+            const float gr = juce::jlimit (0.0f, 30.0f, processor.getSmashReduction());
+            g.setColour (col::pink);
+            g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * gr / 30.0f), 3.0f);
+            g.setFont (Fonts::mono (13.0f));
+            g.setColour (col::cream.withAlpha (0.8f));
+            g.drawText (juce::String (gr, 1) + " dB", m, juce::Justification::centredLeft);
+            g.setFont (Fonts::label (14.0f));
+            g.setColour (col::cream.withAlpha (0.5f));
+            g.drawFittedText ("Parallel: the smashed copy sits\nunder your dry sound.",
+                              grMeterArea.translated (0, 56).withHeight (40), juce::Justification::centredLeft, 2);
+        }
         if (comingSoon[(int) page][0] != 0)
         {
             g.setColour (col::cream.withAlpha (0.7f));
@@ -896,6 +1053,14 @@ void Faceplate::layoutPanel()
     { k->slider.setVisible (false); k->label.setVisible (false); }
     for (auto& k : gKnobs) { k.slider.setVisible (false); k.label.setVisible (false); }
     freezeToggle.setVisible (false);
+    for (auto* k : { &wShift, &wBlend, &wWidth, &wTone, &wWobble, &wEcho, &wFeed, &p1, &p2, &pDelay, &pFeed, &pMix, &pRand,
+                     &smMix, &smDrive, &smRel })
+    { k->slider.setVisible (false); k->label.setVisible (false); }
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &warpBox, &bpmAuto, &bpmSlider, &bpmHalf, &bpmDouble, &warpLabel, &bpmLabel,
+                                &fxTabs[0], &fxTabs[1], &fxTabs[2], &wOct, &wDiv, &wOctLabel, &wDivLabel, &wRev,
+                                &abA, &abB, &pRev })
+        c->setVisible (false);
+    grMeterArea = {};
     slicesSlider.setVisible (false);
     slicesLabel.setVisible (false);
     chopBox.setVisible (false);
@@ -935,6 +1100,65 @@ void Faceplate::layoutPanel()
             slicesSlider.setVisible (true);
             chopBox.setVisible (true);
         }
+        else if (m == (int) Mode::sampler || m == (int) Mode::multi)
+        {
+            auto row = area.withTrimmedTop (196).removeFromTop (28);
+            warpLabel.setBounds (row.removeFromLeft (46));
+            warpBox.setBounds (row.removeFromLeft (118));
+            row.removeFromLeft (4);
+            bpmHalf.setBounds (row.removeFromLeft (30));
+            row.removeFromLeft (2);
+            bpmDouble.setBounds (row.removeFromLeft (30));
+            auto row2 = area.withTrimmedTop (230).removeFromTop (26);
+            bpmLabel.setBounds (row2.removeFromLeft (66));
+            bpmAuto.setBounds (row2.removeFromLeft (68));
+            bpmSlider.setBounds (row2.reduced (2, 0));
+            for (juce::Component* c : std::initializer_list<juce::Component*> { &warpLabel, &warpBox, &bpmHalf, &bpmDouble, &bpmLabel, &bpmAuto })
+                c->setVisible (true);
+            bpmSlider.setVisible (processor.apvts.getRawParameterValue ("bpmauto")->load() < 0.5f);
+        }
+    }
+    else if (page == Page::fx)
+    {
+        auto tabs = area.removeFromTop (28);
+        for (int i = 0; i < 3; ++i)
+        {
+            fxTabs[(size_t) i].setBounds (tabs.removeFromLeft (area.getWidth() / 3).reduced (2, 0));
+            fxTabs[(size_t) i].setVisible (true);
+        }
+        area.removeFromTop (6);
+        if (fxTab == 0)
+        {
+            grid ({ &wShift, &wBlend, &wWidth, &wTone, &wWobble, &wEcho }, 3, 78);
+            auto rest = area.withTrimmedTop (156);
+            const int cw = rest.getWidth() / 3;
+            place (wFeed, rest.removeFromLeft (cw).removeFromTop (74));
+            auto combos = rest.removeFromTop (74).reduced (3, 8);
+            auto c1 = combos.removeFromLeft (combos.getWidth() / 2).reduced (2, 0);
+            auto c2 = combos.reduced (2, 0);
+            wOctLabel.setBounds (c1.removeFromTop (16));
+            wOct.setBounds (c1.removeFromTop (28));
+            wDivLabel.setBounds (c2.removeFromTop (16));
+            wDiv.setBounds (c2.removeFromTop (28));
+            auto bottom = area.withTrimmedTop (234).removeFromTop (28);
+            wRev.setBounds (bottom.removeFromLeft (110));
+            abB.setBounds (bottom.removeFromRight (40));
+            bottom.removeFromRight (4);
+            abA.setBounds (bottom.removeFromRight (40));
+            for (juce::Component* c : std::initializer_list<juce::Component*> { &wOct, &wDiv, &wOctLabel, &wDivLabel, &wRev, &abA, &abB })
+                c->setVisible (true);
+        }
+        else if (fxTab == 1)
+        {
+            grid ({ &p1, &p2, &pMix, &pDelay, &pFeed, &pRand }, 3, 96);
+            pRev.setBounds (area.withTrimmedTop (206).removeFromTop (30).removeFromLeft (120));
+            pRev.setVisible (true);
+        }
+        else
+        {
+            grid ({ &smMix, &smDrive, &smRel }, 3, 100);
+            grMeterArea = area.withTrimmedTop (120).removeFromTop (48).reduced (6, 4);
+        }
     }
     else if (page == Page::env)
     {
@@ -963,7 +1187,6 @@ HazeltapeEditor::HazeltapeEditor (HazeltapeProcessor& p)
         c->setSizeLimits (Faceplate::W * 6 / 10, Faceplate::H * 6 / 10, Faceplate::W * 2, Faceplate::H * 2);
     }
     setSize (Faceplate::W, Faceplate::H);
-
 }
 
 HazeltapeEditor::~HazeltapeEditor()

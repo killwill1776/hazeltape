@@ -125,7 +125,36 @@ void SampleVoice::updateIncrement (const SampleSound& s)
     const bool chromatic = voiceMode == Mode::sampler || voiceMode == Mode::grain;
     const double keySemis = chromatic ? (double) (note - params.rootNote) : 0.0;
     const double semis = keySemis + params.tuneSemis + bendSemis;
-    increment = std::pow (2.0, semis / 12.0) * (s.getSourceRate() / getSampleRate());
+    const double rateConv = s.getSourceRate() / getSampleRate();
+    increment = std::pow (2.0, semis / 12.0) * rateConv;
+    pitchInc = increment;
+    clockInc = increment;
+
+    if (voiceWarp != Warp::off)
+    {
+        double lo, hi;
+        currentRegion (s, lo, hi);
+        const double tempoRatio = juce::jlimit (0.125, 8.0, params.hostBpm / sourceBpm (s, lo, hi));
+        clockInc = tempoRatio * rateConv;
+        if (voiceWarp == Warp::repitch) increment *= tempoRatio;
+    }
+}
+
+double guessBpm (double seconds) noexcept
+{
+    if (! (seconds > 0.0)) return 120.0;
+    for (double beats = 1.0; beats <= 1024.0; beats *= 2.0)
+    {
+        const double bpm = 60.0 * beats / seconds;
+        if (bpm >= 80.0 && bpm < 160.0) return bpm;
+    }
+    return juce::jlimit (40.0, 240.0, 60.0 / seconds);
+}
+
+double SampleVoice::sourceBpm (const SampleSound& s, double lo, double hi) const
+{
+    if (! params.srcBpmAuto) return juce::jlimit (20.0, 400.0, params.srcBpm);
+    return guessBpm ((hi - lo) / s.getSourceRate());
 }
 
 void SampleVoice::applyEnvelopeParams()
@@ -167,6 +196,32 @@ void SampleVoice::startNote (int midiNote, float velocity, juce::SynthesiserSoun
     currentRegion (*s, lo, hi);
     position = playingReverse ? hi : lo;
     fadeRemaining = -1;
+
+    voiceWarp = (voiceMode == Mode::sampler || voiceMode == Mode::multi) ? params.warp : Warp::off;
+    if (voiceWarp == Warp::stretch)
+    {
+        // ~46 ms grains, 50% overlap. The first grain starts at its window peak so the
+        // attack isn't softened.
+        sgLen = juce::jmax (256, juce::roundToInt (0.046 * getSampleRate())) & ~1;
+        sgHop = sgLen / 2;
+        sg[0] = { position, sgHop, 0, true };
+        sg[1] = {};
+        sgCounter = 0;
+        sgNext = 0;
+    }
+    else if (voiceWarp == Warp::beats)
+    {
+        numSeg = s->computeSlices (maxSlices, true, seg);
+        int inside = 0;
+        for (int i = 1; i < numSeg; ++i)
+            if (seg[(size_t) i] > lo && seg[(size_t) i] < hi) ++inside;
+        // Too few transients (pads, drones): fall back to a 1/16-note grid.
+        gridSegs = inside < 3;
+        gridLen = juce::jmax (64.0, 60.0 / sourceBpm (*s, lo, hi) / 4.0 * s->getSourceRate());
+        curSeg = -1;
+        beatHead = {};
+        beatTail = {};
+    }
     gain = juce::jmap (params.velSens, 1.0f, velocity);
 
     env.setSampleRate (getSampleRate());
@@ -198,6 +253,14 @@ void SampleVoice::renderNextBlock (juce::AudioBuffer<float>& out, int startSampl
     if (voiceMode == Mode::grain)
     {
         renderGrains (*s, out, startSample, numSamples);
+        return;
+    }
+
+    if (voiceWarp == Warp::stretch || voiceWarp == Warp::beats)
+    {
+        double lo, hi;
+        currentRegion (*s, lo, hi);
+        renderWarped (*s, out, startSample, numSamples, lo, hi);
         return;
     }
 
@@ -468,4 +531,196 @@ juce::String SamplerEngine::loadKeyFile (int midiNote, const juce::File& file)
     if (err.isEmpty()) loadBuffer (std::move (data), rate, file.getFileNameWithoutExtension(), midiNote);
     return err;
 }
+
+//==============================================================================
+// Tempo warp: Stretch and Beats. "position" is the tempo clock (it follows the host BPM);
+// read heads follow the pitch.
+float SampleVoice::readLooped (const float* d, int len, double pos, double lo, double hi) const noexcept
+{
+    if (pos < lo || pos > hi)
+    {
+        if (! params.loop) return 0.0f;
+        const double span = juce::jmax (1.0, hi - lo);
+        pos = lo + std::fmod (std::fmod (pos - lo, span) + span, span);
+    }
+    return hermite (d, len, pos);
 }
+
+void SampleVoice::spawnStretchGrain (const SampleSound& s, double lo, double hi)
+{
+    auto& slot = ! sg[0].live ? sg[0] : (! sg[1].live ? sg[1] : (sg[0].age > sg[1].age ? sg[0] : sg[1]));
+    auto& other = (&slot == &sg[0]) ? sg[1] : sg[0];
+    double start = position;
+
+    // WSOLA: nudge the new grain so it lines up with where the fading grain is heading.
+    // Cheap nearest-sample correlation: coarse pass, then a fine pass around the winner.
+    if (other.live)
+    {
+        const auto& buf = s.getBuffer();
+        const int len = buf.getNumSamples();
+        const float* d = buf.getReadPointer (0);
+        const bool loop = params.loop;
+        const double span = juce::jmax (1.0, hi - lo);
+        auto at = [&] (double pos) noexcept -> float
+        {
+            if (loop) { while (pos < lo) pos += span; while (pos >= hi) pos -= span; }
+            const int i = (int) pos;
+            return (i >= 0 && i < len && pos >= lo && pos <= hi) ? d[i] : 0.0f;
+        };
+
+        constexpr int points = 48;
+        const double step = (playingReverse ? -3.0 : 3.0) * pitchInc;
+        float ref[points];
+        float refEnergy = 0.0f;
+        for (int k = 0; k < points; ++k)
+        {
+            ref[k] = at (other.pos + step * k);
+            refEnergy += ref[k] * ref[k];
+        }
+        if (refEnergy > 1.0e-6f)
+        {
+            auto score = [&] (double c) noexcept
+            {
+                float dot = 0.0f, energy = 1.0e-9f;
+                for (int k = 0; k < points; ++k)
+                {
+                    const float v = at (c + step * k);
+                    dot += v * ref[k];
+                    energy += v * v;
+                }
+                return dot / std::sqrt (energy);
+            };
+            const double tol = 0.008 * s.getSourceRate();
+            float best = -1.0e30f;
+            double bestOff = 0.0;
+            for (double off = -tol; off <= tol; off += 6.0)
+            {
+                const float sc = score (position + off);
+                if (sc > best) { best = sc; bestOff = off; }
+            }
+            const double centre = bestOff;
+            for (double off = centre - 5.0; off <= centre + 5.0; off += 1.0)
+            {
+                const float sc = score (position + off);
+                if (sc > best) { best = sc; bestOff = off; }
+            }
+            start = position + bestOff;
+        }
+    }
+    slot = { start, 0, 0, true };
+}
+
+void SampleVoice::renderWarped (const SampleSound& s, juce::AudioBuffer<float>& out, int startSample, int numSamples,
+                                double lo, double hi)
+{
+    const auto& buf = s.getBuffer();
+    const int len = buf.getNumSamples();
+    const float* srcL = buf.getReadPointer (0);
+    const float* srcR = buf.getReadPointer (buf.getNumChannels() > 1 ? 1 : 0);
+    float* outL = out.getWritePointer (0);
+    float* outR = out.getNumChannels() > 1 ? out.getWritePointer (1) : nullptr;
+    const double span = juce::jmax (1.0, hi - lo);
+    const double dir = playingReverse ? -1.0 : 1.0;
+    constexpr int fadeLen = 96, tailLen = 64, beatAttack = 24, beatGate = 96;
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const bool pastEnd = playingReverse ? position <= lo : position >= hi;
+        if (pastEnd)
+        {
+            if (params.loop)
+                position = playingReverse ? hi - std::fmod (hi - position, span)
+                                          : lo + std::fmod (position - lo, span);
+            else if (fadeRemaining < 0)
+                fadeRemaining = fadeLen;
+        }
+
+        float fade = 1.0f;
+        if (fadeRemaining >= 0)
+        {
+            if (fadeRemaining == 0) { clearCurrentNote(); break; }
+            fade = (float) fadeRemaining / (float) fadeLen;
+            --fadeRemaining;
+        }
+
+        float l = 0.0f, r = 0.0f;
+
+        if (voiceWarp == Warp::stretch)
+        {
+            if (sgCounter >= sgNext)
+            {
+                spawnStretchGrain (s, lo, hi);
+                sgNext = sgCounter + sgHop;
+            }
+            ++sgCounter;
+            for (auto& h : sg)
+            {
+                if (! h.live) continue;
+                const float w = hann.at ((float) h.age / (float) sgLen);
+                l += readLooped (srcL, len, h.pos, lo, hi) * w;
+                r += readLooped (srcR, len, h.pos, lo, hi) * w;
+                h.pos += dir * pitchInc;
+                if (++h.age >= sgLen) h.live = false;
+            }
+        }
+        else   // beats
+        {
+            int idx;
+            double a, b;
+            if (gridSegs)
+            {
+                idx = (int) std::floor ((position - lo) / gridLen);
+                a = lo + idx * gridLen;
+                b = juce::jmin (hi, a + gridLen);
+            }
+            else
+            {
+                idx = 0;
+                while (idx + 1 < numSeg && seg[(size_t) idx + 1] <= position) ++idx;
+                a = juce::jmax (lo, (double) seg[(size_t) idx]);
+                b = juce::jmin (hi, (double) seg[(size_t) idx + 1]);
+            }
+
+            if (idx != curSeg)
+            {
+                curSeg = idx;
+                if (beatHead.live) { beatTail = beatHead; beatTail.fade = tailLen; }
+                beatHead = { position, 0, 0, true };
+                beatLo = a;
+                beatHi = b;
+            }
+
+            if (beatHead.live)
+            {
+                const double remaining = (dir > 0.0 ? beatHi - beatHead.pos : beatHead.pos - beatLo) / pitchInc;
+                if (remaining <= 0.0) beatHead.live = false;
+                else
+                {
+                    const float g = juce::jmin (1.0f, (float) beatHead.age / beatAttack)
+                                  * juce::jmin (1.0f, (float) remaining / beatGate);
+                    l += hermite (srcL, len, juce::jlimit (0.0, (double) len - 1.0, beatHead.pos)) * g;
+                    r += hermite (srcR, len, juce::jlimit (0.0, (double) len - 1.0, beatHead.pos)) * g;
+                    beatHead.pos += dir * pitchInc;
+                    ++beatHead.age;
+                }
+            }
+            if (beatTail.live)
+            {
+                const float g = (float) beatTail.fade / tailLen;
+                l += hermite (srcL, len, juce::jlimit (0.0, (double) len - 1.0, beatTail.pos)) * g;
+                r += hermite (srcR, len, juce::jlimit (0.0, (double) len - 1.0, beatTail.pos)) * g;
+                beatTail.pos += dir * pitchInc;
+                if (--beatTail.fade <= 0) beatTail.live = false;
+            }
+        }
+
+        const float e = env.getNextSample() * gain * fade;
+        outL[startSample + i] += l * e;
+        if (outR != nullptr) outR[startSample + i] += r * e;
+
+        position += dir * clockInc;
+
+        if (! env.isActive()) { clearCurrentNote(); break; }
+    }
+}
+} // namespace hz
