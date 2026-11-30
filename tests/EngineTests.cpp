@@ -761,6 +761,21 @@ int main()
             auto lp = juce::File ("/Users/x/Splice packs/Some Pack/Vocal Loops/Hook 140 BPM F#.wav");
             CHECK (hz::classifyVox (lp, root) == hz::VoxCat::Phrase, "VOX: a hook named in the file beats its loop folder");
             CHECK (! hz::looksVocal (juce::String ("splice packs/drums/kick 1.wav")), "VOX skips drums");
+            hz::VoxCat vc;
+            auto bass = juce::File ("/Users/x/Splice packs/Big Vocal Bundle/01 Polyglo Perc Bass/KF_BS_81p6percbass_01.wav");
+            CHECK (! hz::classifyAny (bass, root, vc), "LIBRARY leaves out bass even inside a vocal bundle");
+            auto kick = juce::File ("/Users/x/Splice packs/Trap Pack/Kicks/Kick 4.wav");
+            CHECK (! hz::classifyAny (kick, root, vc), "LIBRARY leaves out kicks");
+            auto riser = juce::File ("/Users/x/Splice packs/Trap Pack/FX/Riser 2.wav");
+            CHECK (hz::classifyAny (riser, root, vc) && vc == hz::VoxCat::FxRiser, "LIBRARY files risers as ear candy");
+            auto keys = juce::File ("/Users/x/Splice packs/Lofi Pack/Loops/Rhodes Loop 90 BPM C.wav");
+            CHECK (hz::classifyAny (keys, root, vc) && vc == hz::VoxCat::MelodicLoop, "LIBRARY files melodic loops");
+            auto tex = juce::File ("/Users/x/Splice packs/Ambient/Textures/Vinyl Crackle.wav");
+            CHECK (hz::classifyAny (tex, root, vc) && vc == hz::VoxCat::Texture, "LIBRARY files textures");
+            auto vox808 = juce::File ("/Users/x/Splice packs/Trap Pack/808s/Vocal 808 Chop.wav");
+            CHECK (hz::classifyAny (vox808, root, vc) && hz::isVocalCat (vc), "LIBRARY keeps a file named vocal even in an 808 folder");
+            auto oneshot = juce::File ("/Users/x/Splice packs/Cymatics - MIRAGE - Vocal Collection/One Shots/Cymatics - Anthem Vocal One Shot 6 - C.wav");
+            CHECK (hz::classifyAny (oneshot, root, vc) && vc == hz::VoxCat::OneShot, "LIBRARY still sorts vocal one shots");
         }
     }
     std::printf ("\n%s (%d failures)\n", failures == 0 ? "ALL PASSED" : "FAILURES", failures);

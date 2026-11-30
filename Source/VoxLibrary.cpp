@@ -15,6 +15,12 @@ juce::String voxCatName (VoxCat c)
         case VoxCat::Loop:       return "Vocal Loops";
         case VoxCat::OneShot:    return "One Shots";
         case VoxCat::VoxFx:      return "Vox FX";
+        case VoxCat::FxRiser:    return "Risers & FX";
+        case VoxCat::Texture:    return "Textures & Atmos";
+        case VoxCat::Foley:      return "Foley & Found";
+        case VoxCat::MelodicLoop: return "Melodic Loops";
+        case VoxCat::MelodicShot: return "Melodic One Shots";
+        case VoxCat::PercCandy:  return "Perc & Clicks";
         default:                 return "Other Vox";
     }
 }
@@ -76,6 +82,66 @@ VoxCat classifyVox (const juce::File& f, const juce::File& root)
     return VoxCat::Other;
 }
 
+namespace
+{
+    // the file name and its two nearest folders, lower case
+    juce::String nearName (const juce::File& f, const juce::File& root)
+    {
+        juce::String s = f.getFileNameWithoutExtension().toLowerCase();
+        auto d = f.getParentDirectory();
+        for (int i = 0; i < 2 && d != root && d.getParentDirectory() != d; ++i, d = d.getParentDirectory())
+            s << " / " << d.getFileName().toLowerCase();
+        return s;
+    }
+
+    bool isDrumBassStaple (const juce::String& n)
+    {
+        return hasAny (n, { "kick", "kik ", "kck", "snare", "snr", "hihat", "hi-hat", "hi hat", "hat ", "hats", "_hh", " hh",
+                            "openhat", "closedhat", "cymbal", "crash", "ride", " tom", "toms", "808", "bass", "drum loop",
+                            "drumloop", "drum_loop", "full drum", "top loop", "toploop", "drum kit", "drumkit", "breakbeat" });
+    }
+
+    int candyCat (const juce::String& n)
+    {
+        if (hasAny (n, { "riser", "uplift", "downlift", "sweep", "impact", "whoosh", "swell", "transition", "sfx", " fx", "fx ",
+                         "_fx", "fx_", "glitch", "laser", "zap", "reverse", "rev ", "noise", "crash fx", "boom", "hit fx" }))
+            return (int) VoxCat::FxRiser;
+        if (hasAny (n, { "texture", "atmos", "ambien", "drone", "soundscape", "pad", "vinyl", "crackle", "tape hiss", "room tone", "air " }))
+            return (int) VoxCat::Texture;
+        if (hasAny (n, { "foley", "found sound", "field rec", "household", "nature", "rain", "bird", "water", "footstep", "paper",
+                         "keys jingle", "cassette", "mechanical", "object" }))
+            return (int) VoxCat::Foley;
+        const bool melodic = hasAny (n, { "melod", "keys", "piano", "rhodes", "organ", "guitar", "synth", "bell", "pluck", "chord",
+                                          "music box", "harp", "flute", "string", "brass", "sax", "horn", "arp", "lead", "kalimba",
+                                          "marimba", "vibes", "mallet", "celest", "choir", "violin", "cello", "sitar", "koto" });
+        const bool loop = hasAny (n, { "loop", "bpm" });
+        if (melodic) return (int) (loop ? VoxCat::MelodicLoop : VoxCat::MelodicShot);
+        if (hasAny (n, { "perc", "shaker", "tamb", "conga", "bongo", "click", "snap", "finger", "wood", "tick", "clave", "cowbell",
+                         "rim", "block", "chime", "triangle", "clap" }))
+            return (int) VoxCat::PercCandy;
+        return -1;
+    }
+}
+
+bool classifyAny (const juce::File& f, const juce::File& root, VoxCat& out)
+{
+    const auto fileName = f.getFileNameWithoutExtension().toLowerCase();
+    const auto near = nearName (f, root);
+    const bool vocalName = looksVocal (fileName);
+    if (! vocalName && isDrumBassStaple (near)) return false;            // kicks, snares, hats, 808s, bass, drum loops
+    if (vocalName || looksVocal (f.getRelativePathFrom (root).toLowerCase()))
+    {
+        // inside a vocal pack but named like an instrument: file it as ear candy instead of "Other Vox"
+        const auto c = classifyVox (f, root);
+        if (c == VoxCat::Other && ! vocalName)
+            if (auto cc = candyCat (near); cc >= 0) { out = (VoxCat) cc; return true; }
+        out = c;
+        return true;
+    }
+    if (auto cc = candyCat (near); cc >= 0) { out = (VoxCat) cc; return true; }
+    return false;
+}
+
 juce::String packFor (const juce::File& f, const juce::File& root)
 {
     // the outermost folder (below the scan root) that is itself a vocal pack, else the grandparent folder
@@ -108,7 +174,9 @@ juce::Array<VoxItem> VoxLibrary::items() const
 juce::String VoxLibrary::status() const
 {
     const juce::ScopedLock sl (lock);
-    const auto n = juce::String (list.size()) + " vocal samples";
+    int vox = 0;
+    for (auto& it : list) if (isVocalCat (it.cat)) ++vox;
+    const auto n = juce::String (vox) + " vocal + " + juce::String (list.size() - vox) + " ear candy";
     if (isThreadRunning()) return n + "  |  scanning " + juce::String (walked.load()) + " folders...";
     return lastNote.isNotEmpty() ? n + "  |  " + lastNote : n;
 }
@@ -127,7 +195,7 @@ juce::StringArray VoxLibrary::defaultRoots()
     {
         const auto n = v.getFileName().toLowerCase();
         if (v.isSymbolicLink() || n.startsWith (".") || n.contains ("time machine") || n.contains ("backup")) continue;
-        if (n.contains ("crucial")) continue;   // William's Crucial X8: music drive, not touched by Hazeltape
+        // the Crucial X8 is included (read-only): William's Cymatics packs live there
         roots.add (v.getFullPathName());
     }
     return roots;
@@ -136,7 +204,7 @@ juce::StringArray VoxLibrary::defaultRoots()
 juce::File VoxLibrary::cacheFile()
 {
     return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-             .getChildFile ("PHANTOMWAVS").getChildFile ("Hazeltape").getChildFile ("vox-library.txt");
+             .getChildFile ("PHANTOMWAVS").getChildFile ("Hazeltape").getChildFile ("library-v2.txt");   // v2: vox + ear candy
 }
 
 void VoxLibrary::loadCache()
@@ -192,12 +260,13 @@ void VoxLibrary::run()
             {
                 if (f.isDirectory()) { if (! skipDir (f, skipPaths)) stack.add (f); continue; }
                 if (! audioExts.contains (f.getFileExtension().toLowerCase())) continue;
-                if (! looksVocal (f.getRelativePathFrom (root).toLowerCase())) continue;
+                VoxCat cat;
+                if (! classifyAny (f, root, cat)) continue;
                 if (! seen.insert (f.getFullPathName()).second) continue;
                 if (! same.insert (f.getFileName().toLowerCase() + "|" + juce::String (f.getSize())).second) continue;   // copies
                 VoxItem it;
                 it.file = f;
-                it.cat = classifyVox (f, root);
+                it.cat = cat;
                 it.pack = packFor (f, root);
                 it.search = (f.getFileNameWithoutExtension() + " " + it.pack + " " + voxCatName (it.cat)).toLowerCase();
                 out.add (it);

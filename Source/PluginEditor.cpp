@@ -392,8 +392,8 @@ Faceplate::Faceplate (HazeltapeProcessor& p)
     }
     voxPrev.onClick = [this] { vox.step (-1); };
     voxNext.onClick = [this] { vox.step (1); };
-    voxPrev.setTooltip ("Previous sound in the vocal library");
-    voxNext.setTooltip ("Next sound in the vocal library");
+    voxPrev.setTooltip ("Previous sound in the library");
+    voxNext.setTooltip ("Next sound in the library");
     vox.onPick = [this] (const juce::File& f)
     {
         auto err = processor.loadSample (f);
@@ -742,7 +742,7 @@ Faceplate::Faceplate (HazeltapeProcessor& p)
         processor.apvts.addParameterListener (id, this);
 
     addChildComponent (vox);
-    message = "Hit LOAD for your vocal library, or drop a sound on the screen.";
+    message = "Hit LOAD for your vocal + ear candy library, or drop a sound on the screen.";
    #if HZ_SHOT
     if (auto* shot = std::getenv ("HZSHOT"))
         juce::Timer::callAfterDelay (3000, [this, f = juce::String (shot)]
@@ -1541,7 +1541,7 @@ VoxBrowser::VoxBrowser()
         lb->getViewport()->setScrollBarThickness (8);
         addAndMakeVisible (*lb);
     }
-    search.setTextToShowWhenEmpty ("SEARCH VOCALS...  adlib, F#, Mirage, 140", col::dim);
+    search.setTextToShowWhenEmpty ("SEARCH...  adlib, riser, F#, Mirage, 140", col::dim);
     search.setFont (Fonts::mono (15.0f));
     search.setColour (juce::TextEditor::backgroundColourId, col::screen);
     search.setColour (juce::TextEditor::textColourId, col::amber);
@@ -1583,10 +1583,16 @@ void VoxBrowser::reload()
     int counts[kNumVoxCats] {};
     for (auto& it : items) ++counts[(int) it.cat];
     const int prevRow = catList.getSelectedRow();
-    const auto prevName = prevRow >= 0 && prevRow < cats.size() ? cats[prevRow].name : juce::String ("All vocals");
+    const auto prevName = prevRow >= 0 && prevRow < cats.size() ? cats[prevRow].name : juce::String ("All Vox");
     cats.clearQuick();
-    cats.add ({ -1, "All vocals", items.size() });
-    for (int c = 0; c < kNumVoxCats; ++c)
+    int nVox = 0;
+    for (int c = 0; c < kFirstCandyCat; ++c) nVox += counts[c];
+    cats.add ({ -1, "Everything", items.size() });
+    cats.add ({ -2, "All Vox", nVox });
+    for (int c = 0; c < kFirstCandyCat; ++c)
+        if (counts[c] > 0) cats.add ({ c, voxCatName ((VoxCat) c), counts[c] });
+    cats.add ({ -3, "All Ear Candy", items.size() - nVox });
+    for (int c = kFirstCandyCat; c < kNumVoxCats; ++c)
         if (counts[c] > 0) cats.add ({ c, voxCatName ((VoxCat) c), counts[c] });
     catList.updateContent();
     int sel = 0;
@@ -1609,6 +1615,8 @@ void VoxBrowser::refilter()
     {
         const auto& it = items.getReference (i);
         if (cat >= 0 && (int) it.cat != cat) continue;
+        if (cat == -2 && ! isVocalCat (it.cat)) continue;
+        if (cat == -3 && isVocalCat (it.cat)) continue;
         bool all = true;
         for (auto& w : words) all = all && it.search.contains (w);
         if (all) filtered.add (i);
@@ -1645,9 +1653,10 @@ void VoxBrowser::CatModel::paintListBoxItem (int row, juce::Graphics& g, int w, 
         g.setColour (col::pink);
         g.drawRoundedRectangle (r, 4.0f, 1.4f);
     }
-    g.setColour (col::cream);
-    g.setFont (Fonts::labelBold (15.0f));
-    g.drawFittedText (c.name.toUpperCase(), juce::Rectangle<int> (10, 0, w - 56, h), juce::Justification::centredLeft, 1, 0.75f);
+    const bool group = c.cat < 0;
+    g.setColour (group ? (c.cat == -3 ? col::cyan : (c.cat == -2 ? col::pink : col::amber)) : col::cream);
+    g.setFont (Fonts::labelBold (group ? 15.5f : 14.0f));
+    g.drawFittedText (c.name.toUpperCase(), juce::Rectangle<int> (group ? 10 : 22, 0, w - (group ? 56 : 68), h), juce::Justification::centredLeft, 1, 0.75f);
     g.setColour (selected ? col::cream : col::dim);
     g.setFont (Fonts::mono (12.0f));
     g.drawText (juce::String (c.count), w - 52, 0, 46, h, juce::Justification::centredRight);
@@ -1680,7 +1689,7 @@ void VoxBrowser::paint (juce::Graphics& g)
     auto r = getLocalBounds().reduced (16, 10);
     g.setFont (Fonts::labelBold (22.0f).withExtraKerningFactor (0.12f));
     g.setColour (col::amber);
-    g.drawText ("VOX LIBRARY", r.removeFromTop (34).removeFromLeft (190), juce::Justification::centredLeft);
+    g.drawText ("LIBRARY", r.removeFromTop (34).removeFromLeft (190), juce::Justification::centredLeft);
     for (auto* lb : { &catList, &list })
     {
         auto w = lb->getBounds().toFloat().expanded (3.0f);
@@ -1693,8 +1702,8 @@ void VoxBrowser::paint (juce::Graphics& g)
     {
         g.setFont (Fonts::label (16.0f));
         g.setColour (col::cream.withAlpha (0.6f));
-        g.drawFittedText (lib->scanning() ? "Scanning your drives for vocal packs... the first scan takes a minute."
-                                          : "No vocal packs found yet. Hit RESCAN, or FILE... to pick one.",
+        g.drawFittedText (lib->scanning() ? "Scanning your drives for vocals and ear candy... the first scan takes a minute."
+                                          : "Nothing found yet. Hit RESCAN, or FILE... to pick a sound.",
                           list.getBounds(), juce::Justification::centred, 3);
     }
 }

@@ -9,8 +9,12 @@
 
 namespace hz
 {
-    enum class VoxCat { Acapella = 0, AdLib, ChantChoir, Chop, Phrase, Loop, OneShot, VoxFx, Other };
-    constexpr int kNumVoxCats = 9;
+    // 0-8: vocals. 9-14: ear candy (anything else worth chopping into ear candy).
+    enum class VoxCat { Acapella = 0, AdLib, ChantChoir, Chop, Phrase, Loop, OneShot, VoxFx, Other,
+                        FxRiser, Texture, Foley, MelodicLoop, MelodicShot, PercCandy };
+    constexpr int kNumVoxCats = 15;
+    constexpr int kFirstCandyCat = 9;
+    inline bool isVocalCat (VoxCat c) { return (int) c < kFirstCandyCat; }
     juce::String voxCatName (VoxCat);
 
     struct VoxItem
@@ -24,6 +28,8 @@ namespace hz
     // Pure helpers (also used by the tests).
     bool looksVocal (const juce::String& lowerPath);
     VoxCat classifyVox (const juce::File& f, const juce::File& root);
+    // Whole decision for one file: false = leave it out (drum/bass staples, or nothing ear-candy about it).
+    bool classifyAny (const juce::File& f, const juce::File& root, VoxCat& out);
     juce::String packFor (const juce::File& f, const juce::File& root);
 
     class VoxLibrary : private juce::Thread
@@ -38,7 +44,7 @@ namespace hz
         juce::String status() const;
         void rescan();
 
-        static juce::StringArray defaultRoots();   // home, /Users/Shared, plugged-in drives (the Crucial X8 is left alone)
+        static juce::StringArray defaultRoots();   // home, /Users/Shared, every plugged-in drive incl. the Crucial X8 (read-only)
         static juce::File cacheFile();
 
     private:
