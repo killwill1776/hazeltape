@@ -4,6 +4,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "PluginProcessor.h"
 #include "Skin.h"
+#include "VoxLibrary.h"
 
 namespace hz
 {
@@ -40,6 +41,72 @@ namespace hz
         juce::String name;
         bool dragHover = false;
         int dragging = 0;
+    };
+
+    // LOAD opens this: every vocal sample on the machine, sorted by kind, searchable. Click to load.
+    class VoxBrowser final : public juce::Component,
+                             private juce::ListBoxModel,
+                             private juce::Timer
+    {
+    public:
+        VoxBrowser();
+        ~VoxBrowser() override;
+        void paint (juce::Graphics&) override;
+        void resized() override;
+
+        std::function<void (const juce::File&)> onPick;
+        std::function<void()> onClose, onFile;
+        juce::ToggleButton previewOnClick { "PREVIEW ON CLICK" };
+        void step (int delta);   // previous / next in the current list (works with the browser closed)
+
+    private:
+        int getNumRows() override { return filtered.size(); }
+        void paintListBoxItem (int row, juce::Graphics&, int w, int h, bool selected) override;
+        void selectedRowsChanged (int row) override;
+        void listBoxItemDoubleClicked (int, const juce::MouseEvent&) override { if (onClose) onClose(); }
+        void returnKeyPressed (int) override { if (onClose) onClose(); }
+        void timerCallback() override;
+        void reload();
+        void refilter();
+
+        struct CatModel : public juce::ListBoxModel
+        {
+            VoxBrowser& o;
+            explicit CatModel (VoxBrowser& b) : o (b) {}
+            int getNumRows() override { return o.cats.size(); }
+            void paintListBoxItem (int row, juce::Graphics&, int w, int h, bool selected) override;
+            void selectedRowsChanged (int) override { o.refilter(); }
+        };
+
+        juce::SharedResourcePointer<VoxLibrary> lib;
+        juce::Array<VoxItem> items;
+        struct Cat { int cat; juce::String name; int count; };
+        juce::Array<Cat> cats;
+        juce::Array<int> filtered;
+        int libVer = -1;
+        bool silent = false;
+        CatModel catModel { *this };
+        juce::ListBox catList { "cats", &catModel }, list { "vox", this };
+        juce::TextEditor search;
+        juce::TextButton rescanBtn { "RESCAN" }, fileBtn { "FILE..." }, closeBtn { "X" };
+        juce::Label status;
+    };
+
+    // PERFORM: drag in two dimensions. X = DJ filter (left low-pass, right high-pass), Y = tape.
+    class XYPad final : public juce::Component
+    {
+    public:
+        XYPad (juce::RangedAudioParameter& x, juce::RangedAudioParameter& y);
+        void paint (juce::Graphics&) override;
+        void mouseDown (const juce::MouseEvent&) override;
+        void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override;
+        void mouseDoubleClick (const juce::MouseEvent&) override;
+    private:
+        void set (juce::Point<float>);
+        juce::RangedAudioParameter& px, & py;
+        juce::ParameterAttachment ax, ay;
+        float vx = 0.5f, vy = 0.0f;
     };
 
     // Multi mode: 24 keys (C2..B3). Drop a file on a key; right-click to clear.
@@ -106,7 +173,10 @@ private:
     HazeltapeProcessor& processor;
 
     // Header
-    juce::TextButton loadButton { "LOAD" };
+    juce::TextButton loadButton { "LOAD" }, voxPrev { "<" }, voxNext { ">" };
+    hz::VoxBrowser vox;
+    void openFileChooser();
+    void previewLoaded();
     juce::ToggleButton loopToggle { "LOOP" }, reverseToggle { "REVERSE" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> loopAttach, reverseAttach;
     std::array<juce::TextButton, 4> modeButtons;
@@ -165,6 +235,29 @@ private:
     juce::Label pRateLabel;
     std::unique_ptr<ButtonAttach> pRevAttach;
     Knob smMix, smDrive, smRel;
+
+    // TAPE
+    Knob tDrive, tWow, tFlutter, tAge, tHiss, tStopTime;
+    juce::TextButton tStopBtn { "TAPE STOP" }, tStopBtn2 { "TAPE STOP" };
+    std::unique_ptr<ButtonAttach> tStopAttach, tStopAttach2;
+    // FILTER
+    juce::ComboBox fType;
+    juce::Label fTypeLabel;
+    std::unique_ptr<ComboAttach> fTypeAttach;
+    Knob fCut, fReso, fDrive, fDrift;
+    // MOD
+    Knob l1Rate, l1Depth, l2Rate, l2Depth;
+    juce::ComboBox l1Shape, l1Target, l2Shape, l2Target;
+    std::unique_ptr<ComboAttach> l1ShapeA, l1TargetA, l2ShapeA, l2TargetA;
+    juce::Rectangle<int> lfoArea[2];
+    // CAPTURE
+    juce::TextButton recBtn { "REC" };
+    std::array<juce::TextButton, 4> grabBtns;
+    juce::Rectangle<int> inMeterArea, captureInfoArea;
+    // PERFORM
+    std::unique_ptr<hz::XYPad> xy;
+    std::unique_ptr<juce::ParameterAttachment> repeatAttach;
+    juce::Rectangle<int> performInfoArea;
     juce::Rectangle<int> grMeterArea;
     void setFxTab (int);
 

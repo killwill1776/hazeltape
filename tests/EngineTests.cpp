@@ -1,4 +1,6 @@
 // Headless checks for the Hazeltape sampler engine.
+#include "PageFx.h"
+#include "VoxLibrary.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "SamplerEngine.h"
@@ -655,6 +657,111 @@ int main()
         const double load = 100.0 * juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0) / 10.0;
         std::printf ("      FX chain, everything on: %.1f%% of one core\n", load);
         CHECK (load < 6.0, "FX chain with everything on stays under 6% of one core");
+    }
+
+    // ---------- TAPE / FILTER / REPEAT / LFO / VOX ----------
+    {
+        auto runBlocks = [] (auto&& fn, juce::AudioBuffer<float>& b)
+        {
+            for (int pos = 0; pos < b.getNumSamples(); pos += 256)
+            {
+                const int n = juce::jmin (256, b.getNumSamples() - pos);
+                juce::AudioBuffer<float> blk (b.getArrayOfWritePointers(), 2, pos, n);
+                fn (blk);
+            }
+        };
+        hz::TapeStage tape; tape.prepare (hostRate);
+        {
+            auto b = sine (441.0, 48000); auto ref = b;
+            hz::TapeParams tp;   // all zero
+            runBlocks ([&] (auto& blk) { tape.process (blk, tp); }, b);
+            float diff = 0; for (int i = 0; i < b.getNumSamples(); ++i) diff = std::max (diff, std::abs (b.getSample (0, i) - ref.getSample (0, i)));
+            CHECK (diff == 0.0f, "TAPE at zero is bit-transparent");
+        }
+        {
+            auto b = sine (441.0, 4 * 48000);
+            hz::TapeParams tp; tp.wow = 1.0f;
+            runBlocks ([&] (auto& blk) { tape.process (blk, tp); }, b);
+            double lo = 1e9, hi = 0;
+            for (int s0 = 24000; s0 + 9600 < b.getNumSamples(); s0 += 4800)
+            { const double h = estimateHz (b, s0, s0 + 9600); lo = std::min (lo, h); hi = std::max (hi, h); }
+            std::printf ("      tape wow pitch swing: %.1f .. %.1f Hz\n", lo, hi);
+            CHECK (hi - lo > 3.0 && hi - lo < 40.0, "TAPE wow bends the pitch audibly but not wildly");
+        }
+        {
+            tape.reset();
+            auto b = sine (441.0, 3 * 48000);
+            hz::TapeParams tp; tp.stop = true; tp.stopMs = 500.0f;
+            runBlocks ([&] (auto& blk) { tape.process (blk, tp); }, b);
+            CHECK (rms (b, 48000 + 24000, 3 * 48000) < 1.0e-3f, "TAPE STOP comes to a halt (silence after the stop time)");
+            const double early = estimateHz (b, 2400, 9600);
+            std::printf ("      tape stop: first 150 ms at %.1f Hz (slowing from 441)\n", early);
+            CHECK (early < 435.0, "TAPE STOP pitch falls as the tape slows");
+        }
+        {
+            auto b = sine (441.0, 48000, 0.3f);
+            hz::TapeParams tp; tp.drive = 1.0f; tp.age = 0.5f; tp.hiss = 1.0f;
+            hz::TapeStage t2; t2.prepare (hostRate);
+            runBlocks ([&] (auto& blk) { t2.process (blk, tp); }, b);
+            bool finite = true; float pk = 0;
+            for (int i = 0; i < b.getNumSamples(); ++i) { finite = finite && std::isfinite (b.getSample (0, i)); pk = std::max (pk, std::abs (b.getSample (0, i))); }
+            CHECK (finite && pk < 1.2f && rms (b, 4800, 48000) > 0.05f, "TAPE drive + age + hiss stays sane in level");
+        }
+
+        hz::FilterStage flt; flt.prepare (hostRate);
+        for (int type : { 1, 2 })
+        {
+            flt.reset();
+            auto lo = sine (200.0, 48000), hi = sine (8000.0, 48000);
+            hz::FilterParams fp; fp.type = type; fp.cutoff = 1000.0f; fp.reso = 0.2f;
+            runBlocks ([&] (auto& blk) { flt.process (blk, fp); }, lo);
+            flt.reset();
+            runBlocks ([&] (auto& blk) { flt.process (blk, fp); }, hi);
+            const float a = rms (lo, 9600, 48000), c = rms (hi, 9600, 48000);
+            std::printf ("      filter type %d @1k: 200 Hz %.3f, 8 kHz %.4f\n", type, a, c);
+            CHECK (a > 0.2f && c < 0.03f, type == 1 ? "FILTER ladder low-pass passes lows, cuts highs" : "FILTER SVF low-pass passes lows, cuts highs");
+        }
+        {
+            flt.reset();
+            auto lo = sine (100.0, 48000);
+            hz::FilterParams fp; fp.type = 4; fp.cutoff = 2000.0f;
+            runBlocks ([&] (auto& blk) { flt.process (blk, fp); }, lo);
+            CHECK (rms (lo, 9600, 48000) < 0.02f, "FILTER high-pass removes the lows");
+        }
+        {
+            flt.reset();
+            auto b = sine (441.0, 48000);
+            hz::FilterParams fp; fp.type = 1; fp.cutoff = 441.0f; fp.reso = 1.0f; fp.drive = 1.0f;
+            runBlocks ([&] (auto& blk) { flt.process (blk, fp); }, b);
+            bool finite = true; for (int i = 0; i < b.getNumSamples(); ++i) finite = finite && std::isfinite (b.getSample (0, i)) && std::abs (b.getSample (0, i)) < 4.0f;
+            CHECK (finite, "FILTER at full resonance + drive stays bounded");
+        }
+
+        {
+            hz::RepeatStage rp; rp.prepare (hostRate);
+            juce::AudioBuffer<float> b (2, 48000 * 2);
+            for (int i = 0; i < b.getNumSamples(); ++i) { const float v = (float) i / (float) b.getNumSamples(); b.setSample (0, i, v); b.setSample (1, i, v); }
+            runBlocks ([&] (auto& blk) { rp.process (blk, 3, 120.0); }, b);   // 1/16 at 120 = 6000 samples
+            const float a = b.getSample (0, 6000 + 3000 + 2000), c = b.getSample (0, 2 * 6000 + 3000 + 2000);
+            CHECK (std::abs (a - c) < 1.0e-4f, "CHOP REPEAT 1/16 loops the same slice at song tempo");
+        }
+        {
+            hz::Lfo l; float mn = 1, mx = -1;
+            for (int i = 0; i < 1000; ++i) { const float v = l.advance (0, 2.0, 0.001); mn = std::min (mn, v); mx = std::max (mx, v); }
+            CHECK (mn < -0.95f && mx > 0.95f, "LFO sine swings the full range");
+        }
+        {
+            const juce::File root ("/Users/x");
+            auto f = juce::File ("/Users/x/Splice packs/Cymatics - MIRAGE - Vocal Collection/One Shots/Cymatics - Anthem Vocal One Shot 6 - C.wav");
+            CHECK (hz::looksVocal (f.getRelativePathFrom (root).toLowerCase()), "VOX finds files inside a vocal pack");
+            CHECK (hz::classifyVox (f, root) == hz::VoxCat::OneShot, "VOX sorts one shots");
+            CHECK (hz::packFor (f, root) == "Cymatics - MIRAGE - Vocal Collection", "VOX names the pack");
+            auto ad = juce::File ("/Users/x/Splice packs/Cymatics - MIRAGE - Vocal Collection/Ad Libs/Yeah 3.wav");
+            CHECK (hz::classifyVox (ad, root) == hz::VoxCat::AdLib, "VOX sorts ad libs by folder");
+            auto lp = juce::File ("/Users/x/Splice packs/Some Pack/Vocal Loops/Hook 140 BPM F#.wav");
+            CHECK (hz::classifyVox (lp, root) == hz::VoxCat::Phrase, "VOX: a hook named in the file beats its loop folder");
+            CHECK (! hz::looksVocal (juce::String ("splice packs/drums/kick 1.wav")), "VOX skips drums");
+        }
     }
     std::printf ("\n%s (%d failures)\n", failures == 0 ? "ALL PASSED" : "FAILURES", failures);
     return failures == 0 ? 0 : 1;

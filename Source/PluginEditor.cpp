@@ -312,21 +312,16 @@ namespace
         { "SOUND",   { "tune", "start", "end", "velsens" },       { "TUNE", "START", "END", "VELOCITY" } },
         { "ENV",     { "attack", "decay", "sustain", "release" }, { "ATTACK", "DECAY", "SUSTAIN", "RELEASE" } },
         { "GRAIN",   { "gpos", "gsize", "gdensity", "gspray" },   { "POSITION", "SIZE", "DENSITY", "SPRAY" } },
-        { "TAPE",    { nullptr, nullptr, nullptr, nullptr }, { nullptr, nullptr, nullptr, nullptr } },
-        { "FILTER",  { nullptr, nullptr, nullptr, nullptr }, { nullptr, nullptr, nullptr, nullptr } },
+        { "TAPE",    { "tdrive", "twow", "tflutter", "tage" },    { "DRIVE", "WOW", "FLUTTER", "AGE" } },
+        { "FILTER",  { "fcut", "freso", "fdrive", "fdrift" },     { "CUTOFF", "RESO", "DRIVE", "DRIFT" } },
         { "FX",      { nullptr, nullptr, nullptr, nullptr }, { nullptr, nullptr, nullptr, nullptr } },
-        { "MOD",     { nullptr, nullptr, nullptr, nullptr }, { nullptr, nullptr, nullptr, nullptr } },
-        { "CAPTURE", { nullptr, nullptr, nullptr, nullptr }, { nullptr, nullptr, nullptr, nullptr } },
-        { "PERFORM", { nullptr, nullptr, nullptr, nullptr }, { nullptr, nullptr, nullptr, nullptr } },
+        { "MOD",     { "l1rate", "l1depth", "l2rate", "l2depth" }, { "LFO1 RATE", "LFO1 DEPTH", "LFO2 RATE", "LFO2 DEPTH" } },
+        { "CAPTURE", { "start", "end", "tune", "output" },        { "START", "END", "TUNE", "OUTPUT" } },
+        { "PERFORM", { "xyx", "xyy", "tstoptime", "repeat" },     { "X FILTER", "Y TAPE", "STOP TIME", "REPEAT" } },
     };
     const char* comingSoon[9] = {
         "", "", "",
-        "4-track tape, varispeed,\ntape styles and tape tricks.",
-        "Ladder, SVF and diode filters\nwith drive and analog drift.",
-        "",
-        "4 LFOs, envelope follower\nand a mod matrix.",
-        "Record your mic or track in,\nwith 30 s skip-back.",
-        "Chop repeats, memo snapshots,\nXY pad and macros.",
+        "", "", "", "", "", "",
     };
     const juce::Colour pageColours[9] = { col::orange, col::violet, col::cyan, col::gold, col::pink,
                                           col::violet, col::pink, col::cyan, col::gold };
@@ -336,10 +331,10 @@ namespace
     // Hero encoders on the FX page follow the open tab.
     const char* fxHero[3][4]   = { { "wshift", "wblend", "wtone", "wwobble" },
                                    { "p1", "p2", "pdelay", "pmix" },
-                                   { "smash", "sdrive", "srelease", nullptr } };
+                                   { "smash", "sdrive", "srelease", "output" } };
     const char* fxHeroLbl[3][4] = { { "SHIFT", "BLEND", "TONE", "WOBBLE" },
                                     { "HEAD 1", "HEAD 2", "DELAY", "MIX" },
-                                    { "SMASH", "DRIVE", "RELEASE", nullptr } };
+                                    { "SMASH", "DRIVE", "RELEASE", "OUTPUT" } };
     const juce::Colour modeCols[4] = { col::orange, col::pink, col::violet, col::cyan };
 
     juce::String formatTime (double secs)
@@ -387,16 +382,26 @@ Faceplate::Faceplate (HazeltapeProcessor& p)
     skin::setAccent (loadButton, col::amber);
     loadButton.onClick = [this]
     {
-        chooser = std::make_unique<juce::FileChooser> ("Load a sound", juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3;*.m4a;*.caf");
-        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-            [this] (const juce::FileChooser& fc)
-            {
-                const auto f = fc.getResult();
-                if (f == juce::File()) return;
-                auto err = processor.loadSample (f);
-                showMessage (err.isEmpty() ? "Loaded " + f.getFileName() : err);
-            });
+        vox.setVisible (! vox.isVisible());
+        if (vox.isVisible()) vox.toFront (true);
     };
+    for (auto* b : { &voxPrev, &voxNext })
+    {
+        skin::setAccent (*b, col::amber);
+        addAndMakeVisible (*b);
+    }
+    voxPrev.onClick = [this] { vox.step (-1); };
+    voxNext.onClick = [this] { vox.step (1); };
+    voxPrev.setTooltip ("Previous sound in the vocal library");
+    voxNext.setTooltip ("Next sound in the vocal library");
+    vox.onPick = [this] (const juce::File& f)
+    {
+        auto err = processor.loadSample (f);
+        showMessage (err.isEmpty() ? "Loaded " + f.getFileName() : err);
+        if (err.isEmpty() && vox.previewOnClick.getToggleState()) previewLoaded();
+    };
+    vox.onClose = [this] { vox.setVisible (false); };
+    vox.onFile = [this] { openFileChooser(); };
     addAndMakeVisible (loadButton);
     skin::setAccent (loopToggle, col::gold);
     skin::setAccent (reverseToggle, col::violet);
@@ -602,6 +607,66 @@ Faceplate::Faceplate (HazeltapeProcessor& p)
         addAndMakeVisible (b);
     }
 
+    // TAPE
+    setupKnob (tDrive, "tdrive", "DRIVE", col::gold);
+    setupKnob (tWow, "twow", "WOW", col::gold);
+    setupKnob (tFlutter, "tflutter", "FLUTTER", col::gold);
+    setupKnob (tAge, "tage", "AGE", col::gold);
+    setupKnob (tHiss, "thiss", "HISS", col::gold);
+    setupKnob (tStopTime, "tstoptime", "STOP TIME", col::gold);
+    for (auto* b : { &tStopBtn, &tStopBtn2 })
+    {
+        b->setClickingTogglesState (true);
+        skin::setAccent (*b, col::pink);
+        b->setTooltip ("Tape stop: the tape slows to a halt. Click again to spin back up.");
+        addAndMakeVisible (*b);
+    }
+    tStopAttach  = std::make_unique<ButtonAttach> (p.apvts, "tstop", tStopBtn);
+    tStopAttach2 = std::make_unique<ButtonAttach> (p.apvts, "tstop", tStopBtn2);
+
+    // FILTER
+    fTypeAttach = setupCombo (fType, "ftype", col::pink);
+    setupSmallLabel (fTypeLabel, "TYPE", col::pink);
+    setupKnob (fCut, "fcut", "CUTOFF", col::pink);
+    setupKnob (fReso, "freso", "RESO", col::pink);
+    setupKnob (fDrive, "fdrive", "DRIVE", col::pink);
+    setupKnob (fDrift, "fdrift", "DRIFT", col::pink);
+
+    // MOD
+    setupKnob (l1Rate, "l1rate", "RATE", col::violet);
+    setupKnob (l1Depth, "l1depth", "DEPTH", col::violet);
+    setupKnob (l2Rate, "l2rate", "RATE", col::cyan);
+    setupKnob (l2Depth, "l2depth", "DEPTH", col::cyan);
+    l1ShapeA = setupCombo (l1Shape, "l1shape", col::violet);
+    l1TargetA = setupCombo (l1Target, "l1target", col::violet);
+    l2ShapeA = setupCombo (l2Shape, "l2shape", col::cyan);
+    l2TargetA = setupCombo (l2Target, "l2target", col::cyan);
+
+    // CAPTURE
+    recBtn.setClickingTogglesState (true);
+    skin::setAccent (recBtn, col::pink);
+    recBtn.onClick = [this]
+    {
+        processor.setRecording (recBtn.getToggleState());
+        showMessage (recBtn.getToggleState() ? "Recording... click REC again to stop and load the take."
+                                             : "Take loaded. It's saved in Music/PHANTOMWAVS/Hazeltape Captures.");
+    };
+    addAndMakeVisible (recBtn);
+    const int grabSecs[4] = { 4, 8, 15, 30 };
+    for (int k = 0; k < 4; ++k)
+    {
+        auto& b = grabBtns[(size_t) k];
+        b.setButtonText (juce::String (grabSecs[k]) + "s");
+        skin::setAccent (b, col::cyan);
+        b.setTooltip ("Grab the last " + juce::String (grabSecs[k]) + " seconds that came in and load it");
+        b.onClick = [this, sec = grabSecs[k]] { showMessage (processor.grabLast ((double) sec)); };
+        addAndMakeVisible (b);
+    }
+
+    // PERFORM
+    xy = std::make_unique<hz::XYPad> (*p.apvts.getParameter ("xyx"), *p.apvts.getParameter ("xyy"));
+    addAndMakeVisible (*xy);
+
     // Perform pads
     const char* padNames[8] = { "LOOP", "STOP", "REV", "1/4", "1/8", "1/16", "MEMO 1", "MEMO 2" };
     const juce::Colour padCols[8] = { col::orange, col::violet, col::violet, col::pink, col::pink, col::pink, col::cyan, col::cyan };
@@ -611,13 +676,50 @@ Faceplate::Faceplate (HazeltapeProcessor& p)
         b.setButtonText (padNames[i]);
         skin::setAccent (b, padCols[i]);
         addAndMakeVisible (b);
-        if (i >= 3) { b.setEnabled (false); b.setTooltip ("Coming with the Perform page"); }
+
     }
     pads[0].setClickingTogglesState (true);
     pads[2].setClickingTogglesState (true);
     padLoopAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "loop", pads[0]);
     padRevAttach  = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "reverse", pads[2]);
     pads[1].onClick = [this] { processor.panic(); showMessage ("Stopped all voices"); };
+
+    // CHOP REPEAT: 1/4, 1/8, 1/16 grab that much at song tempo and loop it. Click again to let go.
+    if (auto* rp = processor.apvts.getParameter ("repeat"))
+    {
+        repeatAttach = std::make_unique<juce::ParameterAttachment> (*rp, [this] (float v)
+        {
+            const int d = juce::roundToInt (v);
+            for (int k = 0; k < 3; ++k) pads[(size_t) (3 + k)].setToggleState (d == k + 1, juce::dontSendNotification);
+        });
+        repeatAttach->sendInitialUpdate();
+        for (int k = 0; k < 3; ++k)
+            pads[(size_t) (3 + k)].onClick = [this, k]
+            {
+                const int cur = juce::roundToInt (processor.apvts.getRawParameterValue ("repeat")->load());
+                repeatAttach->setValueAsCompleteGesture ((float) (cur == k + 1 ? 0 : k + 1));
+            };
+    }
+    // MEMO: empty -> stores; full -> recalls. Shift-click stores over it.
+    for (int k = 0; k < 2; ++k)
+    {
+        pads[(size_t) (6 + k)].setTooltip ("Click: save / recall every setting. Shift-click: save over it.");
+        pads[(size_t) (6 + k)].onClick = [this, k]
+        {
+            if (juce::ModifierKeys::currentModifiers.isShiftDown() || ! processor.hasMemo (k))
+            {
+                processor.storeMemo (k);
+                showMessage ("MEMO " + juce::String (k + 1) + " saved. Click to recall, shift-click to save again.");
+            }
+            else
+            {
+                processor.recallMemo (k);
+                showMessage ("MEMO " + juce::String (k + 1) + " recalled.");
+            }
+            pads[(size_t) (6 + k)].setToggleState (processor.hasMemo (k), juce::dontSendNotification);
+        };
+        pads[(size_t) (6 + k)].setToggleState (processor.hasMemo (k), juce::dontSendNotification);
+    }
 
     // Piano: tint keys that hold slices (Slice) or sounds (Multi)
     piano.keyTint = [this] (int note) -> juce::Colour
@@ -639,7 +741,23 @@ Faceplate::Faceplate (HazeltapeProcessor& p)
     for (auto* id : { "start", "end", "mode", "slices", "chop", "gpos", "gspray", "wsync", "psync", "bpmauto" })
         processor.apvts.addParameterListener (id, this);
 
-    message = "Drop a sound on the screen or hit LOAD.";
+    addChildComponent (vox);
+    message = "Hit LOAD for your vocal library, or drop a sound on the screen.";
+   #if HZ_SHOT
+    if (auto* shot = std::getenv ("HZSHOT"))
+        juce::Timer::callAfterDelay (3000, [this, f = juce::String (shot)]
+        {
+            if (auto* pg = std::getenv ("HZPAGE")) setPage ((Page) juce::String (pg).getIntValue());
+            if (std::getenv ("HZVOX")) { vox.setVisible (true); vox.toFront (false); }
+            juce::Timer::callAfterDelay (600, [this, f]
+            {
+                auto img = createComponentSnapshot (getLocalBounds(), true, 1.0f);
+                juce::File out (f); out.deleteFile();
+                juce::FileOutputStream os (out);
+                juce::PNGImageFormat().writeImageToStream (img, os);
+            });
+        });
+   #endif
     setSize (W, H);
     setPage (Page::sound);
     updateModeView();
@@ -657,6 +775,7 @@ Faceplate::~Faceplate()
 
 void Faceplate::changeListenerCallback (juce::ChangeBroadcaster*)
 {
+    for (int k = 0; k < 2; ++k) pads[(size_t) (6 + k)].setToggleState (processor.hasMemo (k), juce::dontSendNotification);
     wave.refresh();
     keys.repaint();
     piano.repaint();
@@ -671,6 +790,13 @@ void Faceplate::parameterChanged (const juce::String&, float)
 
 void Faceplate::setPage (Page p)
 {
+    // GRAIN knobs only drive Grain mode, so opening the page switches to it
+    if (p == Page::grain && (int) processor.apvts.getRawParameterValue ("mode")->load() != (int) Mode::grain)
+    {
+        if (auto* mp = processor.apvts.getParameter ("mode"))
+            mp->setValueNotifyingHost (mp->convertTo0to1 ((float) Mode::grain));
+        showMessage ("GRAIN mode on: hold a key and turn the grain knobs.");
+    }
     page = p;
     const auto& info = pageInfo[(int) p];
     const bool fxPage = p == Page::fx;
@@ -750,7 +876,9 @@ void Faceplate::timerCallback()
     repaint (screenArea.withHeight (34));
     const bool manual = processor.apvts.getRawParameterValue ("bpmauto")->load() < 0.5f;
     if (bpmAuto.isVisible() && bpmSlider.isVisible() != manual) bpmSlider.setVisible (manual);
-    if (page == Page::sound) repaint (panelArea);
+    if (page == Page::sound || page == Page::mod || page == Page::capture) repaint (panelArea);
+    if (page == Page::capture && recBtn.getToggleState() != processor.isRecording())
+        recBtn.setToggleState (processor.isRecording(), juce::dontSendNotification);
 }
 
 //==============================================================================
@@ -949,6 +1077,59 @@ void Faceplate::paint (juce::Graphics& g)
             g.setColour (col::pink);
             g.drawText ("1/8 NOTE", pRate.getBounds().toFloat(), juce::Justification::centredLeft);
         }
+        if (page == Page::grain)
+        {
+            g.setFont (Fonts::label (13.0f));
+            g.setColour (col::cream.withAlpha (0.5f));
+        }
+        if (page == Page::mod)
+        {
+            for (int n = 0; n < 2; ++n)
+            {
+                auto r = lfoArea[n].toFloat();
+                const auto c = n == 0 ? col::violet : col::cyan;
+                g.setFont (Fonts::labelBold (14.0f));
+                g.setColour (c);
+                g.drawText ("LFO " + juce::String (n + 1), r.removeFromLeft (52.0f), juce::Justification::centredLeft);
+                auto bar = r.reduced (2.0f, 6.0f);
+                g.setColour (col::ink);
+                g.fillRoundedRectangle (bar, 2.0f);
+                const float v = processor.lfoView[n].load();
+                const float cx = bar.getCentreX();
+                g.setColour (c);
+                g.fillRect (juce::Rectangle<float> (juce::jmin (cx, cx + v * bar.getWidth() * 0.5f), bar.getY(),
+                                                    std::abs (v) * bar.getWidth() * 0.5f, bar.getHeight()));
+            }
+        }
+        if (page == Page::capture)
+        {
+            g.setFont (Fonts::labelBold (12.0f));
+            g.setColour (col::cyan);
+            g.drawText ("GRAB THE LAST", inMeterArea.translated (0, -66).withHeight (16).toFloat(), juce::Justification::centredLeft);
+            auto m = inMeterArea.toFloat();
+            g.setColour (col::ink);
+            g.fillRoundedRectangle (m, 3.0f);
+            const float lv = juce::jlimit (0.0f, 1.0f, std::sqrt (processor.inputLevel.load()));
+            g.setColour (lv > 0.9f ? col::pink : col::cyan);
+            g.fillRoundedRectangle (m.withWidth (m.getWidth() * lv), 3.0f);
+            auto info = captureInfoArea.toFloat();
+            g.setFont (Fonts::mono (14.0f));
+            g.setColour (processor.isRecording() ? col::pink : col::cream.withAlpha (0.7f));
+            g.drawText (processor.isRecording() ? "REC  " + formatTime (processor.recordedSeconds()) : "IN", info.removeFromTop (20.0f),
+                        juce::Justification::centredLeft);
+            g.setFont (Fonts::label (13.0f));
+            g.setColour (col::cream.withAlpha (0.55f));
+            g.drawFittedText ("Live: on Hazeltape's device, open Sidechain and pick the track or mic to capture. "
+                              "Everything coming in is kept for 30 s, so you can grab it after it happens.",
+                              info.toNearestInt().reduced (2, 0), juce::Justification::topLeft, 6);
+        }
+        if (page == Page::perform)
+        {
+            g.setFont (Fonts::label (13.0f));
+            g.setColour (col::cream.withAlpha (0.55f));
+            g.drawFittedText ("Drag: left/right = filter, up = tape. Double-click resets. CHOP REPEAT and MEMO are the pads below.",
+                              performInfoArea.reduced (4, 0), juce::Justification::topLeft, 3);
+        }
         if (comingSoon[(int) page][0] != 0)
         {
             g.setColour (col::cream.withAlpha (0.7f));
@@ -1018,8 +1199,11 @@ void Faceplate::paint (juce::Graphics& g)
 void Faceplate::resized()
 {
     // Header
-    loadButton.setBounds (640, 18, 100, 38);
-    loopToggle.setBounds (754, 20, 96, 34);
+    voxPrev.setBounds (596, 18, 32, 38);
+    loadButton.setBounds (632, 18, 86, 38);
+    voxNext.setBounds (722, 18, 32, 38);
+    loopToggle.setBounds (762, 20, 92, 34);
+    vox.setBounds (16, 66, 968, 410);
     reverseToggle.setBounds (856, 20, 128, 34);
     for (int i = 0; i < 4; ++i) modeButtons[(size_t) i].setBounds (198 + i * 134, 76, 126, 32);
 
@@ -1088,6 +1272,13 @@ void Faceplate::layoutPanel()
                                 &fxTabs[0], &fxTabs[1], &fxTabs[2], &wOct, &wDiv, &wOctLabel, &wDivLabel, &wRev,
                                 &abA, &abB, &pRev, &wSync, &pSync, &wTime, &pRate, &pRateLabel })
         c->setVisible (false);
+    for (auto* k : { &tDrive, &tWow, &tFlutter, &tAge, &tHiss, &tStopTime, &fCut, &fReso, &fDrive, &fDrift,
+                     &l1Rate, &l1Depth, &l2Rate, &l2Depth })
+    { k->slider.setVisible (false); k->label.setVisible (false); }
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &tStopBtn, &tStopBtn2, &fType, &fTypeLabel,
+                                &l1Shape, &l1Target, &l2Shape, &l2Target, &recBtn, &grabBtns[0], &grabBtns[1], &grabBtns[2], &grabBtns[3], xy.get() })
+        c->setVisible (false);
+    lfoArea[0] = lfoArea[1] = inMeterArea = captureInfoArea = performInfoArea = {};
     grMeterArea = {};
     slicesSlider.setVisible (false);
     slicesLabel.setVisible (false);
@@ -1145,6 +1336,64 @@ void Faceplate::layoutPanel()
                 c->setVisible (true);
             bpmSlider.setVisible (processor.apvts.getRawParameterValue ("bpmauto")->load() < 0.5f);
         }
+    }
+    else if (page == Page::tape)
+    {
+        grid ({ &tDrive, &tWow, &tFlutter, &tAge, &tHiss, &tStopTime }, 3, 96);
+        tStopBtn.setBounds (area.withTrimmedTop (206).removeFromTop (40).reduced (24, 0));
+        tStopBtn.setVisible (true);
+    }
+    else if (page == Page::filter)
+    {
+        auto row = area.removeFromTop (30);
+        fTypeLabel.setBounds (row.removeFromLeft (46));
+        fType.setBounds (row.reduced (2, 1));
+        fTypeLabel.setVisible (true);
+        fType.setVisible (true);
+        area.removeFromTop (10);
+        grid ({ &fCut, &fReso, &fDrive, &fDrift }, 2, 120);
+    }
+    else if (page == Page::mod)
+    {
+        for (int n = 0; n < 2; ++n)
+        {
+            auto blk = area.removeFromTop (150);
+            lfoArea[n] = blk.removeFromTop (18);
+            auto combos = blk.removeFromTop (28);
+            auto& sh = n == 0 ? l1Shape : l2Shape;
+            auto& tg = n == 0 ? l1Target : l2Target;
+            sh.setBounds (combos.removeFromLeft (84).reduced (1, 0));
+            tg.setBounds (combos.reduced (1, 0));
+            sh.setVisible (true);
+            tg.setVisible (true);
+            blk.removeFromTop (4);
+            place (n == 0 ? l1Rate : l2Rate, blk.removeFromLeft (blk.getWidth() / 2).withTrimmedBottom (6));
+            place (n == 0 ? l1Depth : l2Depth, blk.withTrimmedBottom (6));
+        }
+    }
+    else if (page == Page::capture)
+    {
+        recBtn.setBounds (area.removeFromTop (46).reduced (6, 2));
+        recBtn.setVisible (true);
+        area.removeFromTop (6);
+        auto grabLbl = area.removeFromTop (16);
+        juce::ignoreUnused (grabLbl);
+        auto row = area.removeFromTop (34);
+        const int bw = row.getWidth() / 4;
+        for (auto& b : grabBtns) { b.setBounds (row.removeFromLeft (bw).reduced (2, 0)); b.setVisible (true); }
+        area.removeFromTop (12);
+        inMeterArea = area.removeFromTop (18).reduced (4, 2);
+        area.removeFromTop (6);
+        captureInfoArea = area;
+    }
+    else if (page == Page::perform)
+    {
+        xy->setBounds (area.removeFromTop (220).reduced (4, 0));
+        xy->setVisible (true);
+        area.removeFromTop (8);
+        tStopBtn2.setBounds (area.removeFromTop (36).reduced (24, 0));
+        tStopBtn2.setVisible (true);
+        performInfoArea = area;
     }
     else if (page == Page::fx)
     {
@@ -1239,4 +1488,292 @@ void HazeltapeEditor::resized()
     const float scale = (float) getWidth() / (float) Faceplate::W;
     face.setBounds (0, 0, Faceplate::W, Faceplate::H);
     face.setTransform (juce::AffineTransform::scale (scale));
+}
+
+//==============================================================================
+// LOAD helpers
+void Faceplate::openFileChooser()
+{
+    static juce::File lastDir;
+    chooser = std::make_unique<juce::FileChooser> ("Load a sound (or pick a folder)", lastDir, "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3;*.m4a;*.caf");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::canSelectDirectories,
+        [this] (const juce::FileChooser& fc)
+        {
+            auto f = fc.getResult();
+            if (f == juce::File()) return;
+            if (f.isDirectory())
+            {
+                // a folder: load the first sound in it
+                auto found = f.findChildFiles (juce::File::findFiles, true, "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg;*.m4a;*.caf");
+                found.sort();
+                if (found.isEmpty()) { showMessage ("No sounds in " + f.getFileName()); return; }
+                lastDir = f;
+                f = found.getFirst();
+            }
+            else lastDir = f.getParentDirectory();
+            auto err = processor.loadSample (f);
+            showMessage (err.isEmpty() ? "Loaded " + f.getFileName() : err);
+            if (err.isEmpty()) vox.setVisible (false);
+        });
+}
+
+void Faceplate::previewLoaded()
+{
+    // play the root note for a moment so you hear what you clicked
+    const int root = (int) processor.apvts.getRawParameterValue ("root")->load();
+    processor.keyboardState.noteOn (1, root, 0.85f);
+    juce::Component::SafePointer<Faceplate> self (this);
+    juce::Timer::callAfterDelay (1400, [self, root]
+    {
+        if (self != nullptr) self->processor.keyboardState.noteOff (1, root, 0.0f);
+    });
+}
+
+//==============================================================================
+// VoxBrowser
+VoxBrowser::VoxBrowser()
+{
+    for (auto* lb : { &catList, &list })
+    {
+        lb->setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
+        lb->setRowHeight (lb == &catList ? 30 : 24);
+        lb->getViewport()->setScrollBarThickness (8);
+        addAndMakeVisible (*lb);
+    }
+    search.setTextToShowWhenEmpty ("SEARCH VOCALS...  adlib, F#, Mirage, 140", col::dim);
+    search.setFont (Fonts::mono (15.0f));
+    search.setColour (juce::TextEditor::backgroundColourId, col::screen);
+    search.setColour (juce::TextEditor::textColourId, col::amber);
+    search.setColour (juce::TextEditor::outlineColourId, col::rim);
+    search.setColour (juce::TextEditor::focusedOutlineColourId, col::amber);
+    search.onTextChange = [this] { refilter(); };
+    addAndMakeVisible (search);
+    for (auto* b : { &rescanBtn, &fileBtn, &closeBtn })
+    {
+        skin::setAccent (*b, b == &closeBtn ? col::pink : col::amber);
+        addAndMakeVisible (*b);
+    }
+    rescanBtn.onClick = [this] { lib->rescan(); };
+    fileBtn.onClick = [this] { if (onFile) onFile(); };
+    closeBtn.onClick = [this] { if (onClose) onClose(); };
+    fileBtn.setTooltip ("Pick any file or folder with the Finder");
+    skin::setAccent (previewOnClick, col::cyan);
+    previewOnClick.setToggleState (true, juce::dontSendNotification);
+    addAndMakeVisible (previewOnClick);
+    status.setFont (Fonts::mono (13.0f));
+    status.setColour (juce::Label::textColourId, col::dim);
+    addAndMakeVisible (status);
+    reload();
+    startTimerHz (4);
+}
+
+VoxBrowser::~VoxBrowser() { stopTimer(); }
+
+void VoxBrowser::timerCallback()
+{
+    if (lib->version() != libVer) reload();
+    status.setText (lib->status(), juce::dontSendNotification);
+}
+
+void VoxBrowser::reload()
+{
+    libVer = lib->version();
+    items = lib->items();
+    int counts[kNumVoxCats] {};
+    for (auto& it : items) ++counts[(int) it.cat];
+    const int prevRow = catList.getSelectedRow();
+    const auto prevName = prevRow >= 0 && prevRow < cats.size() ? cats[prevRow].name : juce::String ("All vocals");
+    cats.clearQuick();
+    cats.add ({ -1, "All vocals", items.size() });
+    for (int c = 0; c < kNumVoxCats; ++c)
+        if (counts[c] > 0) cats.add ({ c, voxCatName ((VoxCat) c), counts[c] });
+    catList.updateContent();
+    int sel = 0;
+    for (int i = 0; i < cats.size(); ++i) if (cats[i].name == prevName) sel = i;
+    silent = true;
+    catList.selectRow (sel, false, true);
+    silent = false;
+    refilter();
+}
+
+void VoxBrowser::refilter()
+{
+    const int row = catList.getSelectedRow();
+    const int cat = row >= 0 && row < cats.size() ? cats[row].cat : -1;
+    juce::StringArray words;
+    words.addTokens (search.getText().toLowerCase(), " ", "");
+    words.removeEmptyStrings();
+    filtered.clearQuick();
+    for (int i = 0; i < items.size(); ++i)
+    {
+        const auto& it = items.getReference (i);
+        if (cat >= 0 && (int) it.cat != cat) continue;
+        bool all = true;
+        for (auto& w : words) all = all && it.search.contains (w);
+        if (all) filtered.add (i);
+    }
+    silent = true;
+    list.deselectAllRows();
+    silent = false;
+    list.updateContent();
+    list.repaint();
+}
+
+void VoxBrowser::step (int delta)
+{
+    if (filtered.isEmpty()) return;
+    const int row = juce::jlimit (0, filtered.size() - 1, list.getSelectedRow() < 0 ? 0 : list.getSelectedRow() + delta);
+    list.selectRow (row);
+}
+
+void VoxBrowser::selectedRowsChanged (int row)
+{
+    if (silent || row < 0 || row >= filtered.size()) return;
+    if (onPick) onPick (items.getReference (filtered[row]).file);
+}
+
+void VoxBrowser::CatModel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected)
+{
+    if (row < 0 || row >= o.cats.size()) return;
+    const auto& c = o.cats.getReference (row);
+    auto r = juce::Rectangle<float> (0.0f, 0.0f, (float) w, (float) h).reduced (2.0f, 2.0f);
+    if (selected)
+    {
+        g.setColour (col::pink.withAlpha (0.3f));
+        g.fillRoundedRectangle (r, 4.0f);
+        g.setColour (col::pink);
+        g.drawRoundedRectangle (r, 4.0f, 1.4f);
+    }
+    g.setColour (col::cream);
+    g.setFont (Fonts::labelBold (15.0f));
+    g.drawFittedText (c.name.toUpperCase(), juce::Rectangle<int> (10, 0, w - 56, h), juce::Justification::centredLeft, 1, 0.75f);
+    g.setColour (selected ? col::cream : col::dim);
+    g.setFont (Fonts::mono (12.0f));
+    g.drawText (juce::String (c.count), w - 52, 0, 46, h, juce::Justification::centredRight);
+}
+
+void VoxBrowser::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected)
+{
+    if (row < 0 || row >= filtered.size()) return;
+    const auto& it = items.getReference (filtered[row]);
+    auto r = juce::Rectangle<float> (0.0f, 0.0f, (float) w, (float) h).reduced (1.0f);
+    if (selected)
+    {
+        g.setColour (col::amber.withAlpha (0.22f));
+        g.fillRoundedRectangle (r, 3.0f);
+        g.setColour (col::amber);
+        g.drawRoundedRectangle (r, 3.0f, 1.2f);
+    }
+    const int packW = juce::jmin (260, w / 3);
+    g.setColour (selected ? col::cream : col::amber);
+    g.setFont (Fonts::mono (14.0f));
+    g.drawText (it.file.getFileNameWithoutExtension(), 8, 0, w - packW - 16, h, juce::Justification::centredLeft, true);
+    g.setColour (col::dim);
+    g.setFont (Fonts::label (13.0f));
+    g.drawText (it.pack, w - packW - 4, 0, packW, h, juce::Justification::centredRight, true);
+}
+
+void VoxBrowser::paint (juce::Graphics& g)
+{
+    skin::drawPlate (g, getLocalBounds().toFloat(), 12.0f, true);
+    auto r = getLocalBounds().reduced (16, 10);
+    g.setFont (Fonts::labelBold (22.0f).withExtraKerningFactor (0.12f));
+    g.setColour (col::amber);
+    g.drawText ("VOX LIBRARY", r.removeFromTop (34).removeFromLeft (190), juce::Justification::centredLeft);
+    for (auto* lb : { &catList, &list })
+    {
+        auto w = lb->getBounds().toFloat().expanded (3.0f);
+        g.setColour (col::ink.withAlpha (0.85f));
+        g.fillRoundedRectangle (w, 6.0f);
+        g.setColour (col::rim.withAlpha (0.8f));
+        g.drawRoundedRectangle (w, 6.0f, 1.0f);
+    }
+    if (items.isEmpty())
+    {
+        g.setFont (Fonts::label (16.0f));
+        g.setColour (col::cream.withAlpha (0.6f));
+        g.drawFittedText (lib->scanning() ? "Scanning your drives for vocal packs... the first scan takes a minute."
+                                          : "No vocal packs found yet. Hit RESCAN, or FILE... to pick one.",
+                          list.getBounds(), juce::Justification::centred, 3);
+    }
+}
+
+void VoxBrowser::resized()
+{
+    auto r = getLocalBounds().reduced (16, 10);
+    auto head = r.removeFromTop (34);
+    head.removeFromLeft (196);
+    closeBtn.setBounds (head.removeFromRight (40).reduced (2));
+    head.removeFromRight (6);
+    fileBtn.setBounds (head.removeFromRight (90).reduced (2));
+    rescanBtn.setBounds (head.removeFromRight (96).reduced (2));
+    head.removeFromRight (8);
+    search.setBounds (head.reduced (0, 2));
+    r.removeFromTop (8);
+    auto foot = r.removeFromBottom (26);
+    previewOnClick.setBounds (foot.removeFromLeft (200));
+    status.setBounds (foot);
+    r.removeFromBottom (6);
+    catList.setBounds (r.removeFromLeft (220).reduced (3));
+    r.removeFromLeft (10);
+    list.setBounds (r.reduced (3));
+}
+
+//==============================================================================
+// XYPad
+XYPad::XYPad (juce::RangedAudioParameter& x, juce::RangedAudioParameter& y)
+    : px (x), py (y),
+      ax (x, [this] (float v) { vx = px.convertTo0to1 (v); repaint(); }),
+      ay (y, [this] (float v) { vy = py.convertTo0to1 (v); repaint(); })
+{
+    ax.sendInitialUpdate();
+    ay.sendInitialUpdate();
+}
+
+void XYPad::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat().reduced (1.0f);
+    g.setColour (col::screen);
+    g.fillRoundedRectangle (r, 8.0f);
+    g.setColour (col::amber.withAlpha (0.08f));
+    for (int i = 1; i < 4; ++i)
+    {
+        g.drawVerticalLine ((int) (r.getX() + r.getWidth() * (float) i / 4.0f), r.getY(), r.getBottom());
+        g.drawHorizontalLine ((int) (r.getY() + r.getHeight() * (float) i / 4.0f), r.getX(), r.getRight());
+    }
+    g.setColour (col::rim);
+    g.drawRoundedRectangle (r, 8.0f, 1.2f);
+    g.setFont (Fonts::labelBold (11.0f));
+    g.setColour (col::cream.withAlpha (0.45f));
+    g.drawText ("LOW-PASS", r.reduced (6.0f), juce::Justification::bottomLeft);
+    g.drawText ("HIGH-PASS", r.reduced (6.0f), juce::Justification::bottomRight);
+    g.drawText ("TAPE", r.reduced (6.0f), juce::Justification::centredTop);
+    const juce::Point<float> p (r.getX() + vx * r.getWidth(), r.getBottom() - vy * r.getHeight());
+    for (int i = 3; i >= 1; --i)
+    {
+        g.setColour (col::pink.withAlpha (0.12f * (float) (4 - i)));
+        g.fillEllipse (juce::Rectangle<float> (18.0f + (float) i * 6.0f, 18.0f + (float) i * 6.0f).withCentre (p));
+    }
+    g.setColour (col::pink);
+    g.fillEllipse (juce::Rectangle<float> (16.0f, 16.0f).withCentre (p));
+}
+
+void XYPad::set (juce::Point<float> pos)
+{
+    auto r = getLocalBounds().toFloat().reduced (1.0f);
+    vx = juce::jlimit (0.0f, 1.0f, (pos.x - r.getX()) / r.getWidth());
+    vy = juce::jlimit (0.0f, 1.0f, (r.getBottom() - pos.y) / r.getHeight());
+    ax.setValueAsPartOfGesture (px.convertFrom0to1 (vx));
+    ay.setValueAsPartOfGesture (py.convertFrom0to1 (vy));
+    repaint();
+}
+
+void XYPad::mouseDown (const juce::MouseEvent& e) { ax.beginGesture(); ay.beginGesture(); set (e.position); }
+void XYPad::mouseDrag (const juce::MouseEvent& e) { set (e.position); }
+void XYPad::mouseUp (const juce::MouseEvent&)     { ax.endGesture(); ay.endGesture(); }
+void XYPad::mouseDoubleClick (const juce::MouseEvent&)
+{
+    ax.setValueAsCompleteGesture (px.convertFrom0to1 (0.5f));
+    ay.setValueAsCompleteGesture (py.convertFrom0to1 (0.0f));
 }

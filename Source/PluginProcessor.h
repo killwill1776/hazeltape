@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "SamplerEngine.h"
 #include "FxChain.h"
+#include "PageFx.h"
 
 // Hazeltape by PHANTOMWAVS
 class HazeltapeProcessor final : public juce::AudioProcessor,
@@ -67,7 +68,39 @@ public:
     void selectWarpSlot (int slot);
     int getWarpSlot() const { return warpSlot; }
 
+    // MEMO 1/2: snapshots of every setting (message thread)
+    bool hasMemo (int i) const { return ! memo[(size_t) (i & 1)].empty(); }
+    void storeMemo (int i);
+    void recallMemo (int i);
+
+    // MOD page: names of the LFO targets, and the live LFO values for the UI (-1..1)
+    static const juce::StringArray& modTargetNames();
+    std::atomic<float> lfoView[2] {};
+
+    // CAPTURE: the side-chain input (or the mic in the standalone app) always runs into a
+    // 30 s skip-back buffer. Message thread.
+    juce::String grabLast (double seconds);   // last N seconds -> new sample, loaded
+    void setRecording (bool on);               // REC on/off; off -> the take becomes the sample
+    bool isRecording() const { return recording.load(); }
+    double recordedSeconds() const { return (double) recLen.load() / juce::jmax (1.0, sampleRateNow); }
+    std::atomic<float> inputLevel { 0.0f };
+    static juce::File captureFolder();
+
 private:
+    juce::String saveAndLoad (const juce::AudioBuffer<float>&, const juce::String& tag);
+    hz::TapeParams readTape() const;
+    hz::FilterParams readFilter() const;
+    void applyMod (hz::SamplerParams&, hz::FxParams&, hz::TapeParams&, hz::FilterParams&, float& outDb, int numSamples);
+    std::array<std::vector<float>, 2> memo;
+    hz::TapeStage tape;
+    hz::FilterStage filter, djFilter;
+    hz::RepeatStage repeat;
+    hz::Lfo lfo[2];
+    double sampleRateNow = 48000.0;
+    juce::AudioBuffer<float> skipBack, recBuf;
+    std::atomic<int> skipWrite { 0 }, recLen { 0 };
+    std::atomic<bool> recording { false };
+    juce::SpinLock captureLock;
     hz::SamplerParams readParams() const;
     hz::FxParams readFxParams() const;
     hz::FxChain fx;
@@ -90,7 +123,11 @@ private:
                            *wdelay {}, *wdiv {}, *wfeed {},
                            *p1 {}, *p2 {}, *pdelay {}, *pfeed {}, *pmix {}, *prandom {}, *preverse {},
                            *smash {}, *sdrive {}, *srelease {},
-                           *wsync {}, *wtime {}, *psync {}, *prate {};
+                           *wsync {}, *wtime {}, *psync {}, *prate {},
+                           *tdrive {}, *twow {}, *tflutter {}, *tage {}, *thiss {}, *tstop {}, *tstoptime {},
+                           *ftype {}, *fcut {}, *freso {}, *fdrive {}, *fdrift {},
+                           *l1rate {}, *l1shape {}, *l1depth {}, *l1target {}, *l2rate {}, *l2shape {}, *l2depth {}, *l2target {},
+                           *repeat {}, *xyx {}, *xyy {};
     } raw;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HazeltapeProcessor)

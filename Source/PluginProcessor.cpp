@@ -20,7 +20,8 @@ namespace
 }
 
 HazeltapeProcessor::HazeltapeProcessor()
-    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+    : AudioProcessor (BusesProperties().withInput ("Capture In", juce::AudioChannelSet::stereo(), true)
+                                       .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "HAZELTAPE", createLayout())
 {
     auto p = [this] (const char* id) { return apvts.getRawParameterValue (id); };
@@ -34,7 +35,11 @@ HazeltapeProcessor::HazeltapeProcessor()
             p ("wdelay"), p ("wdiv"), p ("wfeed"),
             p ("p1"), p ("p2"), p ("pdelay"), p ("pfeed"), p ("pmix"), p ("prandom"), p ("preverse"),
             p ("smash"), p ("sdrive"), p ("srelease"),
-            p ("wsync"), p ("wtime"), p ("psync"), p ("prate") };
+            p ("wsync"), p ("wtime"), p ("psync"), p ("prate"),
+            p ("tdrive"), p ("twow"), p ("tflutter"), p ("tage"), p ("thiss"), p ("tstop"), p ("tstoptime"),
+            p ("ftype"), p ("fcut"), p ("freso"), p ("fdrive"), p ("fdrift"),
+            p ("l1rate"), p ("l1shape"), p ("l1depth"), p ("l1target"), p ("l2rate"), p ("l2shape"), p ("l2depth"), p ("l2target"),
+            p ("repeat"), p ("xyx"), p ("xyy") };
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout HazeltapeProcessor::createLayout()
@@ -138,6 +143,49 @@ juce::AudioProcessorValueTreeState::ParameterLayout HazeltapeProcessor::createLa
         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (v, 1) + " dB"; })));
     NRange srel (10.0f, 1000.0f); srel.setSkewForCentre (120.0f);
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "srelease", 1 }, "Smash Release", srel, 120.0f, ms));
+
+    // TAPE
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "tdrive", 1 },   "Tape Drive",   NRange (0.0f, 1.0f), 0.0f, pct));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "twow", 1 },     "Tape Wow",     NRange (0.0f, 1.0f), 0.0f, pct));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "tflutter", 1 }, "Tape Flutter", NRange (0.0f, 1.0f), 0.0f, pct));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "tage", 1 },     "Tape Age",     NRange (0.0f, 1.0f), 0.0f, pct));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "thiss", 1 },    "Tape Hiss",    NRange (0.0f, 1.0f), 0.0f, pct));
+    l.add (std::make_unique<AudioParameterBool>  (ParameterID { "tstop", 1 },    "Tape Stop", false));
+    NRange stopR (50.0f, 4000.0f, 1.0f); stopR.setSkewForCentre (600.0f);
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "tstoptime", 1 }, "Tape Stop Time", stopR, 600.0f, ms));
+
+    // FILTER
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "ftype", 1 }, "Filter Type",
+                                                   StringArray { "Ladder LP", "SVF LP", "Band", "High" }, 0));
+    NRange cutR (20.0f, 20000.0f); cutR.setSkewForCentre (1000.0f);
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "fcut", 1 }, "Filter Cutoff", cutR, 20000.0f,
+        AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+            { return v >= 1000.0f ? String (v / 1000.0f, 1) + " kHz" : String (roundToInt (v)) + " Hz"; })));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "freso", 1 },  "Filter Resonance", NRange (0.0f, 1.0f), 0.1f, pct));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "fdrive", 1 }, "Filter Drive",     NRange (0.0f, 1.0f), 0.0f, pct));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "fdrift", 1 }, "Filter Drift",     NRange (0.0f, 1.0f), 0.0f, pct));
+
+    // MOD: two LFOs
+    NRange rateR (0.05f, 20.0f); rateR.setSkewForCentre (1.0f);
+    auto hzA = AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (v, v < 1.0f ? 2 : 1) + " Hz"; });
+    auto bipPct = AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+        { return (v > 0.0f ? "+" : "") + String (roundToInt (v * 100.0f)) + "%"; });
+    for (int n = 1; n <= 2; ++n)
+    {
+        const String k = "l" + String (n), nm = "LFO " + String (n);
+        l.add (std::make_unique<AudioParameterFloat> (ParameterID { k + "rate", 1 }, nm + " Rate", rateR, n == 1 ? 0.5f : 3.0f, hzA));
+        l.add (std::make_unique<AudioParameterChoice> (ParameterID { k + "shape", 1 }, nm + " Shape",
+                                                       StringArray { "Sine", "Triangle", "Saw", "Square", "Random" }, 0));
+        l.add (std::make_unique<AudioParameterFloat> (ParameterID { k + "depth", 1 }, nm + " Depth", NRange (-1.0f, 1.0f), 0.0f, bipPct));
+        l.add (std::make_unique<AudioParameterChoice> (ParameterID { k + "target", 1 }, nm + " Target", modTargetNames(), n == 1 ? 1 : 3));
+    }
+
+    // PERFORM
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "repeat", 1 }, "Chop Repeat", StringArray { "Off", "1/4", "1/8", "1/16" }, 0));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "xyx", 1 }, "XY Filter", NRange (0.0f, 1.0f), 0.5f,
+        AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+            { return std::abs (v - 0.5f) < 0.02f ? String ("Open") : (v < 0.5f ? "Low " : "High ") + String (roundToInt (std::abs (v - 0.5f) * 200.0f)); })));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "xyy", 1 }, "XY Tape", NRange (0.0f, 1.0f), 0.0f, pct));
     return l;
 }
 
@@ -206,6 +254,158 @@ hz::FxParams HazeltapeProcessor::readFxParams() const
     return f;
 }
 
+hz::TapeParams HazeltapeProcessor::readTape() const
+{
+    hz::TapeParams t;
+    const float y = raw.xyy->load();   // PERFORM XY: up = more tape
+    t.drive = juce::jmin (1.0f, raw.tdrive->load() + y * 0.5f);
+    t.wow = juce::jmin (1.0f, raw.twow->load() + y * 0.8f);
+    t.flutter = juce::jmin (1.0f, raw.tflutter->load() + y * 0.4f);
+    t.age = juce::jmin (1.0f, raw.tage->load() + y * 0.3f);
+    t.hiss = raw.thiss->load();
+    t.stop = raw.tstop->load() > 0.5f;
+    t.stopMs = raw.tstoptime->load();
+    return t;
+}
+
+hz::FilterParams HazeltapeProcessor::readFilter() const
+{
+    hz::FilterParams f;
+    f.type = (int) raw.ftype->load() + 1;
+    f.cutoff = raw.fcut->load();
+    // a low-pass that is wide open with no drive is out of the way: skip it (bit-transparent)
+    if (f.type <= 2 && f.cutoff >= 19900.0f && raw.fdrive->load() < 0.001f) f.type = 0;
+    f.reso = raw.freso->load();
+    f.drive = raw.fdrive->load();
+    f.drift = raw.fdrift->load();
+    return f;
+}
+
+const juce::StringArray& HazeltapeProcessor::modTargetNames()
+{
+    static const juce::StringArray names { "None", "Filter Cutoff", "Filter Reso", "Tape Wow", "Tape Drive", "Volume",
+                                           "Grain Position", "Grain Size", "Warp Shift", "Warp Width", "Pitch Mix", "Start" };
+    return names;
+}
+
+void HazeltapeProcessor::applyMod (hz::SamplerParams& s, hz::FxParams& f, hz::TapeParams& t, hz::FilterParams& fl,
+                                   float& outDb, int numSamples)
+{
+    static const char* const ids[12] = { nullptr, "fcut", "freso", "twow", "tdrive", "output", "gpos", "gsize", "wshift", "wwidth", "pmix", "start" };
+    float amt[12] {};
+    const double secs = numSamples / juce::jmax (1.0, sampleRateNow);
+    for (int n = 0; n < 2; ++n)
+    {
+        auto* rate  = n == 0 ? raw.l1rate  : raw.l2rate;
+        auto* shape = n == 0 ? raw.l1shape : raw.l2shape;
+        auto* depth = n == 0 ? raw.l1depth : raw.l2depth;
+        auto* targ  = n == 0 ? raw.l1target : raw.l2target;
+        const float v = lfo[n].advance ((int) shape->load(), rate->load(), secs);
+        lfoView[n].store (v);
+        const int ti = juce::jlimit (0, 11, (int) targ->load());
+        amt[ti] += v * depth->load() * 0.5f;
+    }
+    auto mod = [&] (int ti, float value) -> float
+    {
+        if (ti == 0 || std::abs (amt[ti]) < 1.0e-6f) return value;
+        auto* p = apvts.getParameter (ids[ti]);
+        return p->convertFrom0to1 (juce::jlimit (0.0f, 1.0f, p->convertTo0to1 (value) + amt[ti]));
+    };
+    if (amt[1] != 0.0f && fl.type == 0) fl.type = (int) raw.ftype->load() + 1;   // modulating the cutoff wakes the filter up
+    fl.cutoff = mod (1, fl.cutoff);   fl.reso = mod (2, fl.reso);
+    t.wow = mod (3, t.wow);           t.drive = mod (4, t.drive);
+    outDb = mod (5, outDb);
+    s.grainPos = mod (6, s.grainPos); s.grainSizeMs = mod (7, s.grainSizeMs);
+    f.wShift = mod (8, f.wShift);     f.wWidth = mod (9, f.wWidth);
+    f.pMix = mod (10, f.pMix);        s.start = mod (11, s.start);
+}
+
+void HazeltapeProcessor::storeMemo (int i)
+{
+    auto& m = memo[(size_t) (i & 1)];
+    m.clear();
+    for (auto* p : getParameters()) m.push_back (p->getValue());
+    sendChangeMessage();
+}
+
+void HazeltapeProcessor::recallMemo (int i)
+{
+    const auto& m = memo[(size_t) (i & 1)];
+    const auto& ps = getParameters();
+    if (m.size() != (size_t) ps.size()) return;
+    for (int k = 0; k < ps.size(); ++k)
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (ps[k]))
+            if (rp->getParameterID() != "mode") rp->setValueNotifyingHost (m[(size_t) k]);
+    sendChangeMessage();
+}
+
+juce::File HazeltapeProcessor::captureFolder()
+{
+    return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("PHANTOMWAVS").getChildFile ("Hazeltape Captures");
+}
+
+juce::String HazeltapeProcessor::saveAndLoad (const juce::AudioBuffer<float>& audio, const juce::String& tag)
+{
+    if (audio.getNumSamples() < 64 || audio.getMagnitude (0, audio.getNumSamples()) < 1.0e-5f)
+        return "Nothing came in. Route a track or mic into Hazeltape's side-chain input.";
+    auto dir = captureFolder();
+    dir.createDirectory();
+    auto file = dir.getNonexistentChildFile ("Capture " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M%S") + " " + tag, ".wav", false);
+    {
+        juce::WavAudioFormat wav;
+        auto os = std::unique_ptr<juce::OutputStream> (file.createOutputStream());
+        if (os == nullptr) return "Couldn't write " + file.getFullPathName();
+        auto writer = std::unique_ptr<juce::AudioFormatWriter> (wav.createWriterFor (os.get(), sampleRateNow, (unsigned int) audio.getNumChannels(), 24, {}, 0));
+        if (writer == nullptr) return "Couldn't write the capture";
+        os.release();
+        writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples());
+    }
+    auto err = loadSample (file);
+    return err.isEmpty() ? "Captured " + file.getFileName() : err;
+}
+
+juce::String HazeltapeProcessor::grabLast (double seconds)
+{
+    const int size = skipBack.getNumSamples();
+    if (size == 0) return "Not running yet";
+    const int n = juce::jlimit (64, size, (int) (seconds * sampleRateNow));
+    juce::AudioBuffer<float> out (2, n);
+    {
+        const juce::SpinLock::ScopedLockType sl (captureLock);
+        const int w = skipWrite.load();
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < n; ++i)
+                out.setSample (c, i, skipBack.getSample (c, (w - n + i + size) % size));
+    }
+    // trim leading silence so the sample starts on the sound
+    int first = 0;
+    while (first < n - 64 && std::abs (out.getSample (0, first)) < 1.0e-3f && std::abs (out.getSample (1, first)) < 1.0e-3f) ++first;
+    juce::AudioBuffer<float> trimmed (2, n - first);
+    for (int c = 0; c < 2; ++c) trimmed.copyFrom (c, 0, out, c, first, n - first);
+    return saveAndLoad (trimmed, "last " + juce::String (juce::roundToInt (seconds)) + "s");
+}
+
+void HazeltapeProcessor::setRecording (bool on)
+{
+    if (on == recording.load()) return;
+    if (on)
+    {
+        recLen = 0;
+        recording = true;
+        return;
+    }
+    recording = false;
+    juce::AudioBuffer<float> take;
+    {
+        const juce::SpinLock::ScopedLockType sl (captureLock);
+        take.setSize (2, juce::jmax (1, recLen.load()));
+        for (int c = 0; c < 2; ++c) take.copyFrom (c, 0, recBuf, c, 0, take.getNumSamples());
+    }
+    auto msg = saveAndLoad (take, "take");
+    juce::ignoreUnused (msg);
+    sendChangeMessage();
+}
+
 const juce::StringArray& HazeltapeProcessor::warpParamIds()
 {
     static const juce::StringArray ids { "wshift", "wblend", "woct", "wwidth", "wtone", "wwobble",
@@ -232,6 +432,18 @@ void HazeltapeProcessor::selectWarpSlot (int slot)
 void HazeltapeProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     fx.prepare (sampleRate, samplesPerBlock);
+    sampleRateNow = sampleRate;
+    tape.prepare (sampleRate);
+    filter.prepare (sampleRate);
+    djFilter.prepare (sampleRate);
+    repeat.prepare (sampleRate);
+    {
+        const juce::SpinLock::ScopedLockType sl (captureLock);
+        skipBack.setSize (2, (int) (sampleRate * 30.0));
+        skipBack.clear();
+        recBuf.setSize (2, (int) (sampleRate * 120.0));
+        skipWrite = 0; recLen = 0;
+    }
     engine.prepare (sampleRate, samplesPerBlock);
     loadMeasurer.reset (sampleRate, samplesPerBlock);
     outGain.reset (sampleRate, 0.02);
@@ -241,13 +453,49 @@ void HazeltapeProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 bool HazeltapeProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     const auto out = layouts.getMainOutputChannelSet();
-    return out == juce::AudioChannelSet::mono() || out == juce::AudioChannelSet::stereo();
+    const auto in = layouts.getMainInputChannelSet();
+    return (out == juce::AudioChannelSet::mono() || out == juce::AudioChannelSet::stereo())
+        && (in.isDisabled() || in == juce::AudioChannelSet::mono() || in == juce::AudioChannelSet::stereo());
 }
 
 void HazeltapeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
     juce::AudioProcessLoadMeasurer::ScopedTimer timer (loadMeasurer, buffer.getNumSamples());
+
+    // CAPTURE: the input (side-chain / mic) goes into the skip-back ring and the REC take
+    if (getBusCount (true) > 0 && getBus (true, 0)->isEnabled())
+    {
+        auto in = getBusBuffer (buffer, true, 0);
+        const int n = in.getNumSamples(), ins = in.getNumChannels();
+        float pk = 0.0f;
+        if (ins > 0)
+        {
+            const juce::SpinLock::ScopedTryLockType sl (captureLock);
+            if (sl.isLocked() && skipBack.getNumSamples() > 0)
+            {
+                const int size = skipBack.getNumSamples();
+                int w = skipWrite.load();
+                int r = recLen.load();
+                const bool rec = recording.load();
+                for (int i = 0; i < n; ++i)
+                {
+                    for (int c = 0; c < 2; ++c)
+                    {
+                        const float x = in.getSample (juce::jmin (c, ins - 1), i);
+                        skipBack.setSample (c, w, x);
+                        if (rec && r < recBuf.getNumSamples()) recBuf.setSample (c, r, x);
+                        pk = juce::jmax (pk, std::abs (x));
+                    }
+                    w = (w + 1) % size;
+                    if (rec && r < recBuf.getNumSamples()) ++r;
+                }
+                skipWrite = w;
+                recLen = r;
+            }
+        }
+        inputLevel.store (juce::jmax (pk, inputLevel.load() * 0.9f));
+    }
     buffer.clear();
 
     keyboardState.processNextMidiBuffer (midi, 0, buffer.getNumSamples(), true);   // on-screen keys
@@ -255,12 +503,34 @@ void HazeltapeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         if (auto pos = ph->getPosition())
             if (auto bpm = pos->getBpm())
                 if (*bpm > 1.0) hostBpm.store (*bpm);
-    engine.setParams (readParams());
-    engine.render (buffer, midi);
-    if (buffer.getNumChannels() > 1)
-        fx.process (buffer, readFxParams());
+    auto sp = readParams();
+    auto fp = readFxParams();
+    auto tp = readTape();
+    auto flp = readFilter();
+    float outDb = raw.output->load();
+    applyMod (sp, fp, tp, flp, outDb, buffer.getNumSamples());
 
-    outGain.setTargetValue (juce::Decibels::decibelsToGain (raw.output->load(), -60.0f));
+    engine.setParams (sp);
+    engine.render (buffer, midi);
+    tape.process (buffer, tp);
+    filter.process (buffer, flp);
+    {
+        // PERFORM XY: left of centre closes a low-pass, right opens a high-pass (DJ filter)
+        const float x = raw.xyx->load() - 0.5f;
+        hz::FilterParams dj;
+        if (std::abs (x) > 0.02f)
+        {
+            dj.type = x < 0.0f ? 2 : 4;
+            dj.cutoff = x < 0.0f ? 20000.0f * std::pow (0.004f, -x * 2.0f) : 20.0f * std::pow (400.0f, x * 2.0f);
+            dj.reso = 0.35f;
+        }
+        djFilter.process (buffer, dj);
+    }
+    if (buffer.getNumChannels() > 1)
+        fx.process (buffer, fp);
+    repeat.process (buffer, (int) raw.repeat->load(), hostBpm.load());
+
+    outGain.setTargetValue (juce::Decibels::decibelsToGain (outDb, -60.0f));
     if (outGain.isSmoothing())
         outGain.applyGain (buffer, buffer.getNumSamples());
     else
@@ -338,6 +608,15 @@ void HazeltapeProcessor::getStateInformation (juce::MemoryBlock& destData)
     }
     state.removeChild (state.getChildWithName ("WarpAB"), nullptr);
     state.appendChild (ab, nullptr);
+    juce::ValueTree mem ("Memo");
+    for (int s2 = 0; s2 < 2; ++s2)
+    {
+        juce::StringArray v;
+        for (auto f : memo[(size_t) s2]) v.add (juce::String (f));
+        mem.setProperty ("m" + juce::String (s2), v.joinIntoString (","), nullptr);
+    }
+    state.removeChild (state.getChildWithName ("Memo"), nullptr);
+    state.appendChild (mem, nullptr);
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
 }
@@ -358,6 +637,16 @@ void HazeltapeProcessor::setStateInformation (const void* data, int sizeInBytes)
                 v.addTokens (ab.getProperty ("s" + juce::String (s)).toString(), ",", {});
                 if (v.size() == warpParamIds().size())
                     for (auto& t : v) warpSnap[(size_t) s].push_back (t.getFloatValue());
+            }
+
+            const auto mem = apvts.state.getChildWithName ("Memo");
+            for (int s2 = 0; s2 < 2; ++s2)
+            {
+                memo[(size_t) s2].clear();
+                juce::StringArray v;
+                v.addTokens (mem.getProperty ("m" + juce::String (s2)).toString(), ",", {});
+                if (v.size() == getParameters().size())
+                    for (auto& t : v) memo[(size_t) s2].push_back (t.getFloatValue());
             }
 
             const juce::File f (apvts.state.getProperty ("samplePath").toString());
