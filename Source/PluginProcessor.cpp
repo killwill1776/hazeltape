@@ -33,7 +33,8 @@ HazeltapeProcessor::HazeltapeProcessor()
             p ("wshift"), p ("wblend"), p ("woct"), p ("wwidth"), p ("wtone"), p ("wwobble"), p ("wreverse"),
             p ("wdelay"), p ("wdiv"), p ("wfeed"),
             p ("p1"), p ("p2"), p ("pdelay"), p ("pfeed"), p ("pmix"), p ("prandom"), p ("preverse"),
-            p ("smash"), p ("sdrive"), p ("srelease") };
+            p ("smash"), p ("sdrive"), p ("srelease"),
+            p ("wsync"), p ("wtime"), p ("psync"), p ("prate") };
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout HazeltapeProcessor::createLayout()
@@ -114,6 +115,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout HazeltapeProcessor::createLa
     l.add (std::make_unique<AudioParameterChoice> (ParameterID { "wdiv", 1 }, "Warp Echo Time",
                                                    StringArray { "1/2", "1/4", "1/8D", "1/8", "1/8T", "1/16" }, 1));
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "wfeed", 1 }, "Warp Echo Feedback", NRange (0.0f, 0.9f), 0.35f, pct));
+    l.add (std::make_unique<AudioParameterBool>  (ParameterID { "wsync", 1 }, "Warp Echo Sync", true));
+    NRange wtime (10.0f, 2000.0f, 1.0f); wtime.setSkewForCentre (300.0f);
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "wtime", 1 }, "Warp Echo Time (Free)", wtime, 375.0f, ms));
 
     // PITCH
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "p1", 1 }, "Pitch Head 1", NRange (-24.0f, 24.0f, 1.0f), 12.0f, semis));
@@ -124,6 +128,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout HazeltapeProcessor::createLa
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "pmix", 1 }, "Pitch Mix", NRange (0.0f, 1.0f), 0.0f, pct));
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "prandom", 1 }, "Pitch Random", NRange (0.0f, 1.0f), 0.0f, pct));
     l.add (std::make_unique<AudioParameterBool>  (ParameterID { "preverse", 1 }, "Pitch Reverse", false));
+    l.add (std::make_unique<AudioParameterBool>  (ParameterID { "psync", 1 }, "Pitch Random Sync", true));
+    NRange prate (30.0f, 2000.0f, 1.0f); prate.setSkewForCentre (250.0f);
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "prate", 1 }, "Pitch Random Rate (Free)", prate, 250.0f, ms));
 
     // SMASH
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "smash", 1 }, "Smash", NRange (0.0f, 1.0f), 0.0f, pct));
@@ -191,6 +198,10 @@ hz::FxParams HazeltapeProcessor::readFxParams() const
     f.sMix = raw.smash->load();
     f.sDrive = raw.sdrive->load();
     f.sRelease = raw.srelease->load();
+    f.wSync = raw.wsync->load() > 0.5f;
+    f.wTimeMs = raw.wtime->load();
+    f.pSync = raw.psync->load() > 0.5f;
+    f.pRateMs = raw.prate->load();
     f.bpm = hostBpm.load();
     return f;
 }
@@ -198,7 +209,7 @@ hz::FxParams HazeltapeProcessor::readFxParams() const
 const juce::StringArray& HazeltapeProcessor::warpParamIds()
 {
     static const juce::StringArray ids { "wshift", "wblend", "woct", "wwidth", "wtone", "wwobble",
-                                         "wreverse", "wdelay", "wdiv", "wfeed" };
+                                         "wreverse", "wdelay", "wdiv", "wfeed", "wsync", "wtime" };
     return ids;
 }
 

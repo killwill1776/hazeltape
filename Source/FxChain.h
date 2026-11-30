@@ -20,6 +20,8 @@ namespace hz
         float wDelay   = 0.0f;   // 0..1 mix
         int   wDiv     = 1;      // 0 1/2, 1 1/4, 2 1/8D, 3 1/8, 4 1/8T, 5 1/16
         float wFeed    = 0.35f;  // 0..0.9
+        bool  wSync    = true;   // echo time from the host tempo, or free in ms
+        float wTimeMs  = 375.0f; // free echo time, 10..2000
 
         // PITCH: two pitch-shifting delay heads in parallel
         float pHead1   = 12.0f;  // semitones
@@ -29,6 +31,8 @@ namespace hz
         float pMix     = 0.0f;   // 0..1 wet added on top of the dry
         float pRandom  = 0.0f;   // 0..1 chance per 1/8 note that a head jumps to another interval
         bool  pReverse = false;
+        bool  pSync    = true;   // random jumps every 1/8 note, or every pRateMs
+        float pRateMs  = 250.0f; // free random-jump interval, 30..2000
 
         // SMASH: parallel compression
         float sMix     = 0.0f;   // 0..1 smashed signal blended under the dry

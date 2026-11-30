@@ -559,6 +559,28 @@ Faceplate::Faceplate (HazeltapeProcessor& p)
     addAndMakeVisible (pRev);
     pRevAttach = std::make_unique<ButtonAttach> (p.apvts, "preverse", pRev);
 
+    auto setupBar = [this] (juce::Slider& sl, const char* id, juce::Colour c)
+    {
+        sl.setSliderStyle (juce::Slider::LinearBar);
+        sl.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 60, 22);
+        sl.setColour (juce::Slider::textBoxTextColourId, col::cream);
+        sl.setColour (juce::Slider::trackColourId, c.withAlpha (0.35f));
+        skin::setAccent (sl, c);
+        addAndMakeVisible (sl);
+        return std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (processor.apvts, id, sl);
+    };
+    skin::setAccent (wSync, col::cyan);
+    skin::setAccent (pSync, col::cyan);
+    wSync.setTooltip ("On: echo follows the song tempo. Off: set the echo time in ms.");
+    pSync.setTooltip ("On: random jumps every 1/8 note. Off: set the jump rate in ms.");
+    addAndMakeVisible (wSync);
+    addAndMakeVisible (pSync);
+    wSyncAttach = std::make_unique<ButtonAttach> (p.apvts, "wsync", wSync);
+    pSyncAttach = std::make_unique<ButtonAttach> (p.apvts, "psync", pSync);
+    wTimeAttach = setupBar (wTime, "wtime", col::cyan);
+    pRateAttach = setupBar (pRate, "prate", col::pink);
+    setupSmallLabel (pRateLabel, "JUMP EVERY", col::pink);
+
     setupKnob (smMix, "smash", "SMASH", col::pink);
     setupKnob (smDrive, "sdrive", "DRIVE", col::orange);
     setupKnob (smRel, "srelease", "RELEASE", col::gold);
@@ -614,7 +636,7 @@ Faceplate::Faceplate (HazeltapeProcessor& p)
     addAndMakeVisible (piano);
 
     processor.addChangeListener (this);
-    for (auto* id : { "start", "end", "mode", "slices", "chop", "gpos", "gspray" })
+    for (auto* id : { "start", "end", "mode", "slices", "chop", "gpos", "gspray", "wsync", "psync", "bpmauto" })
         processor.apvts.addParameterListener (id, this);
 
     message = "Drop a sound on the screen or hit LOAD.";
@@ -629,7 +651,7 @@ Faceplate::~Faceplate()
 {
     stopTimer();
     processor.removeChangeListener (this);
-    for (auto* id : { "start", "end", "mode", "slices", "chop", "gpos", "gspray" })
+    for (auto* id : { "start", "end", "mode", "slices", "chop", "gpos", "gspray", "wsync", "psync", "bpmauto" })
         processor.apvts.removeParameterListener (id, this);
 }
 
@@ -921,6 +943,12 @@ void Faceplate::paint (juce::Graphics& g)
             g.drawFittedText ("Parallel: the smashed copy sits\nunder your dry sound.",
                               grMeterArea.translated (0, 56).withHeight (40), juce::Justification::centredLeft, 2);
         }
+        if (page == Page::fx && fxTab == 1 && pSync.isVisible() && ! pRate.isVisible())
+        {
+            g.setFont (Fonts::mono (15.0f));
+            g.setColour (col::pink);
+            g.drawText ("1/8 NOTE", pRate.getBounds().toFloat(), juce::Justification::centredLeft);
+        }
         if (comingSoon[(int) page][0] != 0)
         {
             g.setColour (col::cream.withAlpha (0.7f));
@@ -1058,7 +1086,7 @@ void Faceplate::layoutPanel()
     { k->slider.setVisible (false); k->label.setVisible (false); }
     for (juce::Component* c : std::initializer_list<juce::Component*> { &warpBox, &bpmAuto, &bpmSlider, &bpmHalf, &bpmDouble, &warpLabel, &bpmLabel,
                                 &fxTabs[0], &fxTabs[1], &fxTabs[2], &wOct, &wDiv, &wOctLabel, &wDivLabel, &wRev,
-                                &abA, &abB, &pRev })
+                                &abA, &abB, &pRev, &wSync, &pSync, &wTime, &pRate, &pRateLabel })
         c->setVisible (false);
     grMeterArea = {};
     slicesSlider.setVisible (false);
@@ -1138,21 +1166,33 @@ void Faceplate::layoutPanel()
             auto c2 = combos.reduced (2, 0);
             wOctLabel.setBounds (c1.removeFromTop (16));
             wOct.setBounds (c1.removeFromTop (28));
-            wDivLabel.setBounds (c2.removeFromTop (16));
+            wSync.setBounds (c2.removeFromTop (18));
             wDiv.setBounds (c2.removeFromTop (28));
+            wTime.setBounds (wDiv.getBounds());
+            const bool echoSynced = processor.apvts.getRawParameterValue ("wsync")->load() > 0.5f;
             auto bottom = area.withTrimmedTop (234).removeFromTop (28);
             wRev.setBounds (bottom.removeFromLeft (110));
             abB.setBounds (bottom.removeFromRight (40));
             bottom.removeFromRight (4);
             abA.setBounds (bottom.removeFromRight (40));
-            for (juce::Component* c : std::initializer_list<juce::Component*> { &wOct, &wDiv, &wOctLabel, &wDivLabel, &wRev, &abA, &abB })
+            for (juce::Component* c : std::initializer_list<juce::Component*> { &wOct, &wOctLabel, &wSync, &wRev, &abA, &abB })
                 c->setVisible (true);
+            wDiv.setVisible (echoSynced);
+            wTime.setVisible (! echoSynced);
         }
         else if (fxTab == 1)
         {
             grid ({ &p1, &p2, &pMix, &pDelay, &pFeed, &pRand }, 3, 96);
-            pRev.setBounds (area.withTrimmedTop (206).removeFromTop (30).removeFromLeft (120));
-            pRev.setVisible (true);
+            auto row = area.withTrimmedTop (200).removeFromTop (28);
+            pRev.setBounds (row.removeFromLeft (112));
+            pSync.setBounds (row.removeFromLeft (80));
+            auto row2 = area.withTrimmedTop (234).removeFromTop (26);
+            pRateLabel.setBounds (row2.removeFromLeft (84));
+            pRate.setBounds (row2.reduced (2, 0));
+            const bool jumpSynced = processor.apvts.getRawParameterValue ("psync")->load() > 0.5f;
+            for (juce::Component* c : std::initializer_list<juce::Component*> { &pRev, &pSync, &pRateLabel })
+                c->setVisible (true);
+            pRate.setVisible (! jumpSynced);
         }
         else
         {

@@ -89,7 +89,8 @@ private:
                            *wshift {}, *wblend {}, *woct {}, *wwidth {}, *wtone {}, *wwobble {}, *wreverse {},
                            *wdelay {}, *wdiv {}, *wfeed {},
                            *p1 {}, *p2 {}, *pdelay {}, *pfeed {}, *pmix {}, *prandom {}, *preverse {},
-                           *smash {}, *sdrive {}, *srelease {};
+                           *smash {}, *sdrive {}, *srelease {},
+                           *wsync {}, *wtime {}, *psync {}, *prate {};
     } raw;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HazeltapeProcessor)

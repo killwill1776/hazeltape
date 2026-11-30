@@ -546,6 +546,19 @@ int main()
     }
     {
         hz::FxChain fx; fx.prepare (hostRate, 256);
+        hz::FxParams fp; fp.wDelay = 1.0f; fp.wFeed = 0.0f; fp.bpm = 120.0;
+        fp.wSync = false; fp.wTimeMs = 230.0f;
+        juce::AudioBuffer<float> b (2, 72000); b.clear();   // let the time glide settle first
+        b.setSample (0, 30000, 1.0f); b.setSample (1, 30000, 1.0f);
+        runFx (fx, b, fp);
+        int peakAt = 0; float peak = 0.0f;
+        for (int i = 31000; i < 72000; ++i)
+            if (std::abs (b.getSample (0, i)) > peak) { peak = std::abs (b.getSample (0, i)); peakAt = i; }
+        std::printf ("      WARP echo, sync off at 230 ms, tempo 120: lands at %.3f s\n", (peakAt - 30000) / hostRate);
+        CHECK (std::abs ((peakAt - 30000) / hostRate - 0.230) < 0.002, "WARP echo with sync off ignores tempo and uses ms");
+    }
+    {
+        hz::FxChain fx; fx.prepare (hostRate, 256);
         hz::FxParams fp; fp.wWobble = 1.0f;
         auto out = sine (441.0, 96000);
         runFx (fx, out, fp);

@@ -220,7 +220,9 @@ void FxChain::processWarp (float* l, float* r, int n, const FxParams& p)
 
     static constexpr float divBeats[6] = { 2.0f, 1.0f, 0.75f, 0.5f, 1.0f / 3.0f, 0.25f };
     const float beats = divBeats[juce::jlimit (0, 5, p.wDiv)];
-    sEchoSamples.setTargetValue ((float) juce::jlimit (16.0, (double) echoMask - 4.0, beats * 60.0 / juce::jmax (20.0, p.bpm) * sr));
+    const double echoSeconds = p.wSync ? beats * 60.0 / juce::jmax (20.0, p.bpm)
+                                       : juce::jlimit (0.01, 2.0, (double) p.wTimeMs * 0.001);
+    sEchoSamples.setTargetValue ((float) juce::jlimit (16.0, (double) echoMask - 4.0, echoSeconds * sr));
 
     const float shiftRatio = semisToRatio (p.wShift);
     const bool shifting = std::abs (p.wShift) > 0.001f;
@@ -356,7 +358,8 @@ void FxChain::processPitch (float* l, float* r, int n, const FxParams& p)
     sPitchMix.setTargetValue (juce::jlimit (0.0f, 1.0f, p.pMix));
     const float delay = (float) (juce::jlimit (0.0f, 1000.0f, p.pDelayMs) * 0.001 * sr);
     const float fb = juce::jlimit (0.0f, 0.95f, p.pFeed);
-    const double stepLen = 0.5 * 60.0 / juce::jmax (20.0, p.bpm) * sr;
+    const double stepLen = p.pSync ? 0.5 * 60.0 / juce::jmax (20.0, p.bpm) * sr
+                                   : juce::jlimit (0.03, 2.0, (double) p.pRateMs * 0.001) * sr;
     const float window = (float) ((p.pReverse ? 0.16 : 0.08) * sr);
     for (auto& h : head) h.setWindow (window);
     static constexpr float jumps[7] = { 12.0f, -12.0f, 7.0f, -5.0f, 5.0f, 19.0f, 24.0f };

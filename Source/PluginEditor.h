@@ -158,6 +158,11 @@ private:
     juce::TextButton abA { "A" }, abB { "B" };
     Knob p1, p2, pDelay, pFeed, pMix, pRand;
     juce::ToggleButton pRev { "REVERSE" };
+    juce::ToggleButton wSync { "SYNC" }, pSync { "SYNC" };
+    std::unique_ptr<ButtonAttach> wSyncAttach, pSyncAttach;
+    juce::Slider wTime, pRate;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> wTimeAttach, pRateAttach;
+    juce::Label pRateLabel;
     std::unique_ptr<ButtonAttach> pRevAttach;
     Knob smMix, smDrive, smRel;
     juce::Rectangle<int> grMeterArea;
